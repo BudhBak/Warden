@@ -4,6 +4,9 @@
 * Phase A gets egress to the package index only. Every other phase has ``allow_internet_access=False``.
 * Uploaded trees are chowned to root and made read-only before any agent code runs as ``user``.
 * A timeout or a dead sandbox kills the VM. The caller decides attribution (§3.7.3, FSM rows 14/15).
+* Output is streamed through ``on_stdout``/``on_stderr`` callbacks, so a timeout or a dead VM still returns the
+  head of what was written (``ExecResult`` on timeout, ``SandboxDead.stdout/stderr`` on death): the SDK's own
+  result object is lost when a command is cut short.
 """
 
 from __future__ import annotations
@@ -33,6 +36,31 @@ from kernel.sandboxes.base import (
 PACKAGE_INDEX_HOSTS = ("pypi.org", "files.pythonhosted.org")
 SANDBOX_USER = "user"
 _SALT = secrets.token_bytes(16)
+
+
+class _HeadBuffer:
+    """Keeps the first ``limit`` bytes of a streamed output (SDK callbacks deliver ``str`` chunks)."""
+
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self._parts: list[bytes] = []
+        self._size = 0
+        self.seen = False
+        self.truncated = False
+
+    def add(self, chunk: str) -> None:
+        self.seen = True
+        data = chunk.encode("utf-8", "replace")
+        room = self._limit - self._size
+        if len(data) > room:
+            self.truncated = True
+            data = data[: max(room, 0)]
+        self._parts.append(data)
+        self._size += len(data)
+
+    @property
+    def data(self) -> bytes:
+        return b"".join(self._parts)
 
 
 def _load_sdk() -> Any:
@@ -111,26 +139,49 @@ class E2BSandbox:
                 raise SandboxError(f"stdin spool failed: {type(exc).__name__}") from exc
             cmd = f"{cmd} < {shlex.quote(spool)}"
         start = time.monotonic()
+        out_buf, err_buf = _HeadBuffer(max_output), _HeadBuffer(max_output)
         out: bytes
         err: bytes
         code: int
         try:
+            # Streaming callbacks, not the final result: the SDK drops the output of a command that is cut short
+            # (timeout, dead VM), and the oracle needs the head of stderr to know whether agent code had begun.
             res = self._sbx.commands.run(
-                cmd, envs=dict(env or {}), user=SANDBOX_USER, cwd=cwd, timeout=timeout_s
+                cmd, envs=dict(env or {}), user=SANDBOX_USER, cwd=cwd, timeout=timeout_s,
+                on_stdout=out_buf.add, on_stderr=err_buf.add,
             )
-            out, err, code = res.stdout.encode(), res.stderr.encode(), int(res.exit_code)
+            out, err, code = out_buf.data, err_buf.data, int(res.exit_code)
+            if not out_buf.seen and res.stdout:
+                out_buf.add(str(res.stdout))
+                out = out_buf.data
+            if not err_buf.seen and res.stderr:
+                err_buf.add(str(res.stderr))
+                err = err_buf.data
         except self._sdk.CommandExitException as exc:
-            out, err, code = str(exc.stdout).encode(), str(exc.stderr).encode(), int(exc.exit_code)
+            out, err, code = out_buf.data, err_buf.data, int(exc.exit_code)
+            if not out_buf.seen and exc.stdout:
+                out_buf.add(str(exc.stdout))
+                out = out_buf.data
+            if not err_buf.seen and exc.stderr:
+                err_buf.add(str(exc.stderr))
+                err = err_buf.data
         except self._sdk.TimeoutException:
             self.kill()
-            return ExecResult(-1, b"", b"", True, int((time.monotonic() - start) * 1000))
+            return ExecResult(
+                -1, out_buf.data, err_buf.data, True, int((time.monotonic() - start) * 1000),
+                out_buf.truncated or err_buf.truncated,
+            )
+        except self._sdk.InvalidArgumentException as exc:
+            # The kernel sent a bad argument (e.g. a missing cwd): a kernel bug, not a sandbox death. It must
+            # never be attributed to agent code (D10), so it is a plain SandboxError and the VM stays up.
+            raise SandboxError(f"invalid command argument: {exc}") from exc
         except self._sdk.SandboxException as exc:
             self.kill()
-            raise SandboxDead(f"sandbox died during command: {type(exc).__name__}") from exc
-        truncated = len(out) > max_output or len(err) > max_output
-        return ExecResult(
-            code, out[:max_output], err[:max_output], False, int((time.monotonic() - start) * 1000), truncated
-        )
+            raise SandboxDead(
+                f"sandbox died during command: {type(exc).__name__}", stdout=out_buf.data, stderr=err_buf.data
+            ) from exc
+        truncated = out_buf.truncated or err_buf.truncated
+        return ExecResult(code, out, err, False, int((time.monotonic() - start) * 1000), truncated)
 
     def read_file(self, path: str, max_bytes: int) -> bytes:
         self._ensure_alive()
@@ -171,6 +222,20 @@ class E2BProvider:
             raise SandboxError("E2B_API_KEY is not set")
         self._sdk = _load_sdk()
 
+    def resolve_template(self, alias: str, role: str) -> ImageRef:
+        """Pin an alias (e.g. ``base``) to its immutable template id by starting one discovery sandbox.
+
+        ``SandboxInfo`` exposes ``template_id`` but no build id, so E2B pins are template-id level: the
+        ``@`` part stays ``unversioned`` and ``create`` compares ids only.
+        """
+        sbx = self._sdk.Sandbox.create(template=alias, timeout=60, secure=True, allow_internet_access=False,
+                                       api_key=self._api_key)
+        try:
+            tid = str(sbx.get_info().template_id)
+        finally:
+            sbx.kill()
+        return ImageRef(role, alias, f"e2b:{tid}@unversioned")
+
     def create(self, phase: Phase, image: ImageRef, *, timeout_s: int = 600) -> E2BSandbox:
         kwargs: dict[str, Any] = {
             "template": image.reference,
@@ -190,6 +255,8 @@ class E2BProvider:
             raise SandboxError(f"sandbox create failed: {type(exc).__name__}") from exc
         box = E2BSandbox(sbx, phase, image, self._sdk)
         try:
+            # WORK_ROOT exists in every sandbox (Docker bind-mounts it); root-owned, not writable by the agent user.
+            box._root(f"mkdir -p {WORK_ROOT} && chown root:root {WORK_ROOT} && chmod 0755 {WORK_ROOT}")
             info = sbx.get_info()
             observed = f"e2b:{info.template_id}@{getattr(info, 'build_id', None) or 'unversioned'}"
             if image.digest.startswith("e2b:") and image.digest.split("@")[0] != observed.split("@")[0]:

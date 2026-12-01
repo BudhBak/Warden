@@ -39,7 +39,17 @@ class SandboxError(Exception):
 
 
 class SandboxDead(SandboxError):
-    """The sandbox was killed (timeout, OOM, provider death). Attribution is decided by the caller."""
+    """The sandbox was killed (timeout, OOM, provider death). Attribution is decided by the caller.
+
+    ``stdout`` / ``stderr`` carry whatever the command wrote before the sandbox went away (head of the stream,
+    possibly empty). The kernel holds these outside the sandbox, so unlike the results file in the sandbox's tmpfs
+    they survive its death: the oracle reads its "agent code began" marker from ``stderr`` (§3.7.3, D10).
+    """
+
+    def __init__(self, message: str = "", *, stdout: bytes = b"", stderr: bytes = b"") -> None:
+        super().__init__(message)
+        self.stdout = stdout
+        self.stderr = stderr
 
 
 @dataclass(frozen=True)
@@ -104,7 +114,12 @@ class Sandbox(Protocol):
         stdin: bytes | None = None,
         max_output: int = 4 * 1024 * 1024,
     ) -> ExecResult:
-        """Run ``argv`` as the unprivileged sandbox user. A timeout kills the sandbox."""
+        """Run ``argv`` as the unprivileged sandbox user. A timeout kills the sandbox.
+
+        Output is streamed to the kernel as it is produced, so a timeout (``ExecResult.timed_out``, with the
+        partial output) or a dead sandbox (``SandboxDead.stdout/stderr``) never loses what was already written.
+        At most ``max_output`` bytes per stream are kept (the head).
+        """
         ...
 
     def read_file(self, path: str, max_bytes: int) -> bytes:

@@ -274,12 +274,13 @@ def test_unknown_role_and_repr_hides_keys() -> None:
     assert KEY_A not in repr(h.router) and KEY_A not in repr(h.router.chains)
 
 
-ENV = {"ANTHROPIC_API_KEY": KEY_A, "OPENROUTER_API_KEY": KEY_B, "OPENAI_API_KEY": "sk-oai-CCCC3333"}
+ENV = {"ANTHROPIC_API_KEY": KEY_A, "OPENROUTER_API_KEY": KEY_B, "OPENAI_API_KEY": "sk-oai-CCCC3333",
+       "WARDEN_ALLOW_ANTHROPIC_API": "1"}
 
 
 def test_default_chains_shape() -> None:
     ch = default_chains(ENV)
-    assert set(ch) == {"patcher", "forger", "claims", "explainer"}
+    assert set(ch) == {"patcher", "patcher_resample", "patcher_alt", "forger", "claims", "explainer"}
     assert [p.model for p in ch["patcher"]] == [
         "claude-sonnet-5-5",
         "anthropic/claude-sonnet-5-5",
@@ -299,14 +300,15 @@ def test_forger_vendor_differs_from_patcher() -> None:
 def test_forger_alt_model_env_and_missing_keys() -> None:
     ch = default_chains({**ENV, "WARDEN_ALT_MODEL": "google/gemini-x"})
     assert [p.model for p in ch["forger"]] == ["google/gemini-x"]
-    ch2 = default_chains({"ANTHROPIC_API_KEY": KEY_A, "OPENAI_API_KEY": "sk-oai-CCCC3333"})
+    ch2 = default_chains({"ANTHROPIC_API_KEY": KEY_A, "OPENAI_API_KEY": "sk-oai-CCCC3333",
+                          "WARDEN_ALLOW_ANTHROPIC_API": "1"})
     assert [p.name for p in ch2["patcher"]] == ["anthropic-patcher", "openai-alt"]
     assert [p.name for p in ch2["forger"]] == ["openai-alt"]
 
 
 def test_config_error_without_cross_vendor() -> None:
     with pytest.raises(ConfigError):
-        default_chains({"ANTHROPIC_API_KEY": KEY_A})
+        default_chains({"ANTHROPIC_API_KEY": KEY_A, "WARDEN_ALLOW_ANTHROPIC_API": "1"})
     with pytest.raises(ConfigError):
         default_chains({**ENV, "OPENAI_API_KEY": "", "WARDEN_ALT_MODEL": "anthropic/claude-x"})
     with pytest.raises(ConfigError):

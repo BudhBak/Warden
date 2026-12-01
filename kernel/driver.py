@@ -20,6 +20,8 @@ import base64
 import binascii
 import hashlib
 import posixpath
+import secrets
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -29,22 +31,32 @@ from kernel import events
 from kernel.assemble import AssemblyResult, Policy, assemble, tree_digest
 from kernel.cert import jcs
 from kernel.db.conn import Conn
-from kernel.fsm import CLAIMABLE_STATES, Act, Ev, RunCtx, State, Transition, step
+from kernel.fsm import CLAIMABLE_STATES, MAX_FORGER_ATTEMPTS, Act, Ev, RunCtx, State, Transition, step
 from kernel.journal import Journal
 from kernel.llm.errors import AllProvidersOpen
 from kernel.llm.providers import LLMRequest, LLMResponse
 from kernel.llm.router import Router
+from kernel.phases import sprt
 from kernel.phases.baseline import BaselineError, BaselineTree, fetch_tree
 from kernel.phases.baseline_oracle import BaselineManifest, BaselineUnsupported, run_baseline
-from kernel.phases.oracle import run_oracle
-from kernel.sandboxes.base import ImageRef, SandboxDead, SandboxError, SandboxProvider
-from kernel.verdict import Verdict
+from kernel.phases.holdout import Holdout, forge, gate, witness_targets
+from kernel.phases.lift import lift
+from kernel.phases.oracle import rerun_nodes, run_oracle
+from kernel.phases.patch import Budget, PatcherInput, Spent, run_patcher
+from kernel.phases.scan import scan
+from kernel.phases.witness import run_witness
+from kernel.sandboxes.base import ImageRef, Phase, SandboxDead, SandboxError, SandboxProvider
+from kernel.verdict import Verdict, worst
 from kernel.worker import RunRow, create_run, update_run_state
 
 MAX_ISSUE_CHARS = 20_000
 MAX_SUPPLIED_DIFFS = 8
 MAX_DIFF_BYTES = 200_000
+MAX_AUTHORED_HOLDOUT = 64_000
 TASK_STEP = "intake/task"
+PATCHER_ROLES = ("patcher", "patcher_resample", "patcher_alt")  # by resample count (blueprint §4 Patcher row)
+SANDBOX_A_TIMEOUT_S = 180
+TOOL_OUTPUT_CLIP = 8_000
 
 
 class PhaseUnavailable(Exception):
@@ -92,6 +104,11 @@ class TaskSpec:
     supplied_diffs: tuple[str, ...] = ()  # base64 diffs, one per attempt; the last repeats when exhausted
     chaos_seed: int = 0
     hidden_tests: tuple[tuple[str, str], ...] = ()  # (path, base64) F2P tests the Patcher never sees
+    # HOLDOUT_FORGE: "forge" = cross-vendor LLM Forger (2 attempts), falling back on the final attempt to the
+    # authored holdout if one is supplied; "authored" = gate only the supplied hand-written holdout. Either
+    # way the holdout must pass the same deterministic gates and its origin is printed on the certificate.
+    holdout_mode: str = "forge"
+    authored_holdout: str = ""  # base64 holdout module source (witness_runtime.allowlist shape)
 
     def validate(self) -> TaskSpec:
         if len(self.issue) > MAX_ISSUE_CHARS:
@@ -128,6 +145,16 @@ class TaskSpec:
             raise TaskError("hidden tests exceed 200 KB")
         if len({p for p, _ in self.hidden_tests}) != len(self.hidden_tests):
             raise TaskError("duplicate hidden test path")
+        if self.holdout_mode not in ("forge", "authored"):
+            raise TaskError("holdout_mode must be 'forge' or 'authored'")
+        if self.authored_holdout:
+            try:
+                if len(base64.b64decode(self.authored_holdout, validate=True)) > MAX_AUTHORED_HOLDOUT:
+                    raise TaskError("authored holdout exceeds 64 KB")
+            except binascii.Error as exc:
+                raise TaskError("authored holdout is not standard base64") from exc
+        elif self.holdout_mode == "authored":
+            raise TaskError("holdout_mode 'authored' needs authored_holdout")
         return self
 
     def hidden_test_files(self) -> dict[str, bytes]:
@@ -143,6 +170,8 @@ class TaskSpec:
             "supplied_diffs": list(self.supplied_diffs),
             "chaos_seed": self.chaos_seed,
             "hidden_tests": [[p, b] for p, b in self.hidden_tests],
+            "holdout_mode": self.holdout_mode,
+            "authored_holdout": self.authored_holdout,
         }
 
     @classmethod
@@ -156,6 +185,8 @@ class TaskSpec:
             supplied_diffs=tuple(str(x) for x in d.get("supplied_diffs", ())),
             chaos_seed=int(d.get("chaos_seed", 0)),
             hidden_tests=tuple((str(p), str(b)) for p, b in d.get("hidden_tests", ())),
+            holdout_mode=str(d.get("holdout_mode", "forge")),
+            authored_holdout=str(d.get("authored_holdout", "")),
         )
 
     def digest(self) -> bytes:
@@ -331,10 +362,7 @@ def manifest_for(s: StepCtx) -> BaselineManifest | None:
 
 def handle_patch(s: StepCtx) -> tuple[Ev, dict[str, Any]]:
     if s.task.patch_source != "supplied":
-        llm = s.kernel.patcher
-        if llm is None:
-            raise PhaseUnavailable("the LLM Patcher is milestone 3")
-        return llm(s)
+        return (s.kernel.patcher or handle_patch_llm)(s)
     n = s.ctx.patches + 1
     idx = min(n, len(s.task.supplied_diffs)) - 1
     raw = base64.b64decode(s.task.supplied_diffs[idx], validate=True)
@@ -352,14 +380,34 @@ def handle_patch(s: StepCtx) -> tuple[Ev, dict[str, Any]]:
 
 
 def _current_diff(s: StepCtx) -> bytes:
-    n = s.ctx.patches
+    return _diff_for(s, s.ctx.patches)
+
+
+def _diff_for(s: StepCtx, n: int) -> bytes:
+    """Diff number ``n`` of this run: cache, then the task (supplied mode) or the journal (LLM mode)."""
     raw = s.kernel.diffs.get((s.run.run_id, n))
     if raw is None and s.task.patch_source == "supplied":
         idx = min(n, len(s.task.supplied_diffs)) - 1
         raw = base64.b64decode(s.task.supplied_diffs[idx], validate=True)
     if raw is None:
-        raise PhaseUnavailable("no diff available for the current attempt")
+        out = _finished_output(s, f"patch/index/{n}")
+        if out is not None:
+            raw = base64.b64decode(out["diff_b64"], validate=True)
+            if hashlib.sha256(raw).hexdigest() != out["patch_sha256"]:
+                raise TaskError(f"journalled diff {n} does not match its digest")
+    if raw is None:
+        raise PhaseUnavailable(f"no diff {n} available for this run")
+    s.kernel.diffs[(s.run.run_id, n)] = raw
     return raw
+
+
+def _finished_output(s: StepCtx, step_key: str) -> Any:
+    with s.conn.transaction():
+        row = s.conn.execute(
+            "SELECT output_json FROM steps WHERE run_id = %s AND step_key = %s AND status = 'finished'",
+            (s.run.run_id, step_key),
+        ).fetchone()
+    return None if row is None else row["output_json"]
 
 
 def assembly_summary(res: AssemblyResult) -> dict[str, Any]:
@@ -380,6 +428,10 @@ def handle_assemble(s: StepCtx) -> tuple[Ev, dict[str, Any]]:
     policy = s.kernel.policy_for(s)
     result = assemble(tree.files, raw, policy)
     summary = assembly_summary(result)
+    m = manifest_for(s)
+    changed = {p: result.files[p] for p in result.accepted_paths if p in result.files}
+    # DETECT-tier AST integrity scan on raw bytes of the accepted files (never blocks, never strikes).
+    summary["scan"] = scan(changed, tree.files, oracle_tests=m.oracle_files if m is not None else {}).to_json()
     out = s.journal.run_step(
         f"assemble/{s.ctx.patches}",
         {"patch": result.patch_digest.hex(), "policy": policy.digest().hex()},
@@ -491,12 +543,350 @@ def handle_oracle(s: StepCtx) -> tuple[Ev, dict[str, Any]]:
     return Ev(out["event"]), payload
 
 
+# ------------------------------------------------------------------------- milestone 3 phases
+
+
+Validator = Callable[[LLMResponse], None]
+
+
+class PhaseLLM:
+    """The ``LLMCaller`` handed to phases: one journalled router call per request, for one role.
+
+    Phases validate with ``(LLMResponse) -> None`` raising ``ValueError``; the router expects
+    ``(text) -> error | None``, so the adapter translates (a rejected sample becomes SCHEMA_INVALID and is
+    re-asked or failed over by the router; the journal stores only the accepted response).
+    """
+
+    def __init__(self, s: StepCtx, role: str) -> None:
+        self.s = s
+        self.role = role
+
+    def __call__(self, request: LLMRequest, *, validator: Validator | None = None) -> LLMResponse:
+        router_validator: Callable[[str], str | None] | None = None
+        if validator is not None:
+            check = validator
+
+            def router_validator(text: str) -> str | None:
+                try:
+                    check(LLMResponse(text, 0, 0, "", ""))
+                except ValueError as exc:
+                    return str(events.escape_preview(str(exc), 300)["preview"])
+                return None
+
+        index = chaos_start_index(self.s.conn, self.s.run.run_id)
+        return llm_call(self.s, self.role, request, validator=router_validator, call_index=index)
+
+
+def journal_seed(s: StepCtx, name: str) -> int:
+    """A kernel-CSPRNG seed, journalled so a resumed worker reuses it (S_run in §3.7.2)."""
+    # 53 bits: JCS-safe (< 2**53) yet ample entropy for a Hypothesis seed.
+    out = s.journal.run_step(f"seed/{name}", {"name": name}, lambda: {"seed": secrets.randbits(53)})
+    return int(out["seed"])
+
+
+def _transitions(s: StepCtx) -> list[dict[str, Any]]:
+    with s.conn.transaction():
+        rows = s.conn.execute(
+            "SELECT payload FROM events WHERE run_id = %s AND kind = 'fsm.transition' ORDER BY seq",
+            (s.run.run_id,),
+        ).fetchall()
+    return [dict(r["payload"]) for r in rows if "row" in r["payload"]]
+
+
+def patch_mode(s: StepCtx) -> tuple[str, str | None]:
+    """(mode, one-bit feedback) for the next Patcher attempt, derived from the hash-chained log only."""
+    ts = _transitions(s)
+    into_patch = [t for t in ts if t["to"] == State.PATCH.value]
+    if not into_patch or into_patch[-1]["row"] != "23":
+        return ("resample" if into_patch and into_patch[-1]["row"] == "25" else "fresh"), None
+    into_repair = [t for t in ts if t["to"] == State.REPAIR.value]
+    bits = [a["arg"] for a in (into_repair[-1]["actions"] if into_repair else []) if a["kind"] == Act.FEEDBACK.value]
+    return "repair", (bits[0] if bits else "attempt: FAIL")
+
+
+def run_spent(s: StepCtx, attempt: int) -> Spent:
+    """Run-level spend from the journal: every finished LLM step except this attempt's own (replayed) calls."""
+    with s.conn.transaction():
+        row = s.conn.execute(
+            "SELECT coalesce(sum((output_json->'usage'->>'input_tokens')::bigint), 0) AS i, "
+            "coalesce(sum((output_json->'usage'->>'output_tokens')::bigint), 0) AS o, "
+            "coalesce(sum((output_json->'usage'->>'cost_microusd')::bigint), 0) AS c "
+            "FROM steps WHERE run_id = %s AND step_key LIKE 'llm/%%' AND status = 'finished' "
+            "AND step_key NOT LIKE %s",
+            (s.run.run_id, f"llm/%/patch/{attempt}/%"),
+        ).fetchone()
+        w = s.conn.execute(
+            "SELECT extract(epoch FROM now() - created_at)::bigint AS w FROM runs WHERE run_id = %s",
+            (s.run.run_id,),
+        ).fetchone()
+    assert row is not None and w is not None
+    return Spent(int(row["i"]), int(row["o"]), int(row["c"]), int(w["w"]))
+
+
+def _package_roots(package_dirs: tuple[str, ...]) -> list[str]:
+    return sorted({posixpath.dirname(d) or "." for d in package_dirs})
+
+
+def sandbox_a_runner(s: StepCtx) -> Callable[..., str]:
+    """The Patcher's ``run_tests`` tool: pytest on the agent's working copy in sandbox A (untrusted, no
+    secrets, network only to the package index), journalled per call. Hidden tests are never uploaded."""
+    provider, image = s.kernel.require_sandboxes()
+    roots = ":".join(f"/w/tree/{r}".rstrip("/.") if r != "." else "/w/tree" for r in _package_roots(
+        s.task.package_dirs))
+
+    def run(files: Mapping[str, bytes], selector: str, *, key: str) -> str:
+        def fn() -> dict[str, Any]:
+            argv = ["python", "-B", "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--rootdir", "/w/tree"]
+            if selector:
+                argv.append(selector)
+            with provider.create(Phase.PATCH, image) as box:
+                box.upload_tree(dict(files), "/w/tree")
+                r = box.run(argv, env={"PYTHONPATH": roots, "PYTHONDONTWRITEBYTECODE": "1", "HOME": "/tmp"},  # noqa: S108 -- inside the VM
+                            cwd="/w/tree", timeout_s=SANDBOX_A_TIMEOUT_S)
+            text = (r.stdout + b"\n" + r.stderr).decode("utf-8", "replace")
+            if r.timed_out:
+                text = f"[timed out after {SANDBOX_A_TIMEOUT_S}s]\n{text}"
+            return {"output": text[-TOOL_OUTPUT_CLIP:], "exit": r.exit_code}
+
+        out = s.journal.run_step(key, {"files": tree_digest(dict(files)).hex(), "selector": selector}, fn)
+        return str(out["output"])
+
+    return run
+
+
+def handle_patch_llm(s: StepCtx) -> tuple[Ev, dict[str, Any]]:
+    """Row 6 / 6n / 6b / 7: one Patcher attempt (tool loop through the router, budgets, loop breaker)."""
+    attempt = s.ctx.attempts + 1
+    mode, feedback = patch_mode(s)
+    role = PATCHER_ROLES[min(s.ctx.resamples, len(PATCHER_ROLES) - 1)]
+    tree = baseline_tree(s)
+    prior = _diff_for(s, s.ctx.patches) if mode == "repair" and s.ctx.patches > 0 else None
+    inp = PatcherInput(issue=s.task.issue, base_files=tree.files, package_dirs=s.task.package_dirs,
+                       attempt=attempt, mode=mode, feedback=feedback, prior_diff=prior)  # type: ignore[arg-type]
+    spent = run_spent(s, attempt)
+    step_in = {"attempt": attempt, "mode": mode, "feedback": feedback, "role": role,
+               "tree": tree_digest(tree.files).hex(), "prior": hashlib.sha256(prior).hexdigest() if prior else None}
+    out = s.journal.run_step(
+        f"patch/{attempt}/result", step_in,
+        lambda: run_patcher(inp, llm=PhaseLLM(s, role), run_tests=sandbox_a_runner(s), budget=s.kernel.budget,
+                            spent=spent, clock=time.monotonic).to_json(),
+    )
+    info = {"attempt": attempt, "mode": mode, "role": role, "steps": out["steps"],
+            "reason": events.escape_preview(str(out["reason"])), "input_tokens": out["input_tokens"],
+            "output_tokens": out["output_tokens"]}
+    kind = out["kind"]
+    if kind == "budget_exhausted":
+        return Ev.BUDGET_EXHAUSTED, {**info, "spent": {"input_tokens": spent.input_tokens,
+                                                      "output_tokens": spent.output_tokens,
+                                                      "cost_microusd": spent.cost_microusd, "wall_s": spent.wall_s}}
+    if kind == "oracle_change":
+        return Ev.ORACLE_CHANGE_REQUESTED, info
+    raw = base64.b64decode(out["diff"], validate=True) if kind == "diff" and out.get("diff") else b""
+    if kind != "diff" or not raw or len(raw) > MAX_DIFF_BYTES:
+        if raw and len(raw) > MAX_DIFF_BYTES:
+            info["reason"] = "diff exceeds the 200 KB cap"
+        return Ev.PATCH_NO_DIFF, info
+    n = s.ctx.patches + 1
+    digest = hashlib.sha256(raw).digest()
+    s.journal.run_step(f"patch/index/{n}", {"attempt": attempt, "patch_sha256": digest.hex()},
+                       lambda: {"attempt": attempt, "patch_sha256": digest.hex(),
+                                "diff_b64": base64.b64encode(raw).decode()})
+    s.patch_digest = digest
+    s.kernel.diffs[(s.run.run_id, n)] = raw
+    return Ev.DIFF_EMITTED, {**info, "prior_worst": _prior_worst(s.conn, digest), "patch_sha256": digest.hex(),
+                             "patch_index": n}
+
+
+def accepted_holdout(s: StepCtx) -> Holdout | None:
+    out = _finished_output(s, "holdout/accepted")
+    return None if out is None else Holdout.from_json(out)
+
+
+def require_witness_image(s: StepCtx) -> ImageRef:
+    if s.kernel.witness_image is None:
+        raise PhaseUnavailable("no pinned witness image configured")
+    return s.kernel.witness_image
+
+
+def handle_holdout(s: StepCtx) -> tuple[Ev, dict[str, Any]]:
+    """Rows 4 / 5 / 5a: forge (cross-vendor) or take the authored holdout, then the deterministic gates."""
+    m = manifest_for(s)
+    if m is None:
+        raise PhaseUnavailable("no sealed baseline manifest for this run")
+    tree = baseline_tree(s)
+    provider, oracle_image = s.kernel.require_sandboxes()
+    witness_image = require_witness_image(s)
+    targets = witness_targets(tree.files, m.f2p, s.task.package_dirs)
+    if not targets:
+        return Ev.HOLDOUT_NO_TARGET, {"reason": "no JSON-witnessable function is called by the F2P tests"}
+    target = targets[0]
+    attempt = s.ctx.forger_attempts + 1
+    regression = list(lift(m.oracle_files, m.p2p, target.func, list(target.params)).cases)
+    candidates: list[Holdout] = []
+    rejected: list[dict[str, Any]] = []
+    if s.task.holdout_mode == "forge":
+        def forge_fn() -> dict[str, Any]:
+            r = forge(s.task.issue, target, llm=PhaseLLM(s, "forger"), attempt=attempt)
+            return {"holdout": r.to_json()} if isinstance(r, Holdout) else {"rejected": list(r.reasons)}
+
+        fo = s.journal.run_step(f"holdout/forge/{attempt}", {"target": target.target, "attempt": attempt}, forge_fn)
+        if "holdout" in fo:
+            candidates.append(Holdout.from_json(fo["holdout"]))
+        else:
+            rejected = [events.escape_preview(str(x)) for x in fo["rejected"]][:20]
+    if s.task.authored_holdout and (s.task.holdout_mode == "authored" or attempt >= MAX_FORGER_ATTEMPTS):
+        src = base64.b64decode(s.task.authored_holdout, validate=True)
+        candidates.append(Holdout(target=target, source=src, origin="authored", forger="authored"))
+    reports: list[dict[str, Any]] = []
+    for h in candidates:
+        seed = journal_seed(s, f"holdout/{attempt}/{h.origin}")
+        hd = h.digest().hex()
+
+        def gate_fn(h: Holdout = h, seed: int = seed) -> dict[str, Any]:
+            return gate(provider, witness_image, oracle_image, tree.files, h, regression_cases=regression,
+                        seed=seed).to_json()
+
+        rep = s.journal.run_step(f"holdout/gate/{attempt}/{h.origin}", {"holdout": hd, "seed": seed,
+                                 "images": [witness_image.digest, oracle_image.digest]}, gate_fn)
+        summary = {"gate": "holdout", "tier": "EXACT", "origin": h.origin, "forger": h.forger, "holdout_sha256": hd,
+                   **{k: rep[k] for k in ("ok", "mutants_total", "killed", "dominators", "regression_ok")},
+                   "f2p_props": len(rep["f2p_props"]), "reasons": rep["reasons"][:10]}
+        reports.append(summary)
+        with s.conn.transaction():
+            events.append(s.conn, s.run.run_id, "gate.result", summary)
+        if rep["ok"]:
+            s.journal.run_step("holdout/accepted", {"holdout": hd}, lambda h=h: h.to_json())  # type: ignore[misc]
+            return Ev.HOLDOUT_GATED, {**summary, "target": target.target}
+    return Ev.HOLDOUT_GATE_FAILED, {"attempt": attempt, "forger_rejected": rejected, "gates": reports,
+                                    "target": target.target}
+
+
+def handle_sprt(s: StepCtx) -> tuple[Ev, dict[str, Any]]:
+    """Rows 16 / 17 / 17t: bounded Wald SPRT over the baseline-flaky nodes, one fresh sandbox per rerun."""
+    m = manifest_for(s)
+    if m is None:
+        raise PhaseUnavailable("no sealed baseline manifest for this run")
+    provider, image = s.kernel.require_sandboxes()
+    res = assembled_for(s)
+    nodes = frozenset(m.flaky)
+    key = f"sprt/{s.ctx.patches}/{s.ctx.infra_retries}"  # an infra retry is a fresh sequence, not a replay
+
+    def fn() -> dict[str, Any]:
+        rr = rerun_nodes(provider, image, res.files, m, nodes, decide=sprt.decide,
+                         max_iterations=sprt.MAX_OBSERVATIONS)
+        return {"outcomes": list(rr.outcomes), "tamper": rr.tamper, "infra": rr.infra,
+                "decision": sprt.decide(rr.outcomes), "payload": rr.payload}
+
+    out = s.journal.run_step(key, {"tree": res.tree_digest.hex(), "nodes": sorted(nodes)}, fn)
+    passes = sum(1 for o in out["outcomes"] if o)
+    payload = {"step": key, "observations": len(out["outcomes"]), "passes": passes, "decision": out["decision"],
+               "infra": out["infra"], "llr_milli": round(sprt.llr(out["outcomes"]) * 1000)}
+    with s.conn.transaction():
+        events.append(s.conn, s.run.run_id, "gate.result", {"gate": "sprt", "tier": "DETECT", **payload,
+                                                            "tamper": out["tamper"]})
+    if out["tamper"]:
+        return Ev.SPRT_TAMPER, payload
+    if out["infra"] and out["decision"] is None:
+        # The sequence was cut short before agent code ran: never a pass, but not the patch's fault either (D10).
+        return Ev.SPRT_INFRA, payload
+    # Accept only on an explicit H0 decision; an undecided sequence that hit the cap never counts as a pass.
+    return (Ev.SPRT_ACCEPT if out["decision"] is True else Ev.SPRT_REJECT), payload
+
+
+def handle_witness(s: StepCtx) -> tuple[Ev, dict[str, Any]]:
+    """Rows 18 / 18n / 19 / 14w / 14x: the X4/X5 batch protocol against the assembled tree."""
+    if s.ctx.witness == "na":
+        return Ev.WITNESS_NA, {"reason": "holdout N/A (row 5)"}
+    h = accepted_holdout(s)
+    m = manifest_for(s)
+    if h is None or m is None:
+        raise TaskError("Witness enabled but no accepted holdout / sealed manifest in the journal")
+    provider, oracle_image = s.kernel.require_sandboxes()
+    witness_image = require_witness_image(s)
+    res = assembled_for(s)
+    lifted = lift(m.oracle_files, m.f2p, h.target.func, list(h.target.params))
+    name = f"{s.ctx.patches}/{s.ctx.infra_retries}"
+    seed = journal_seed(s, f"witness/{name}")
+
+    def fn() -> dict[str, Any]:
+        oc = run_witness(provider, witness_image, oracle_image, res.files, h, list(lifted.cases), seed=seed,
+                         lifted_total=lifted.total_asserts)
+        return {"event": oc.event.value, "payload": oc.payload, "transcript": oc.transcript}
+
+    out = s.journal.run_step(f"witness/{name}", {"tree": res.tree_digest.hex(), "holdout": h.digest().hex(),
+                             "seed": seed, "images": [witness_image.digest, oracle_image.digest]}, fn)
+    payload = {**out["payload"], "lifted": lifted.label, "holdout_origin": h.origin, "step": f"witness/{name}"}
+    with s.conn.transaction():
+        events.append(s.conn, s.run.run_id, "gate.result",
+                      {"gate": "witness", "tier": "EXACT", "event": out["event"], **payload})
+    return Ev(out["event"]), payload
+
+
+def handle_repair(s: StepCtx) -> tuple[Ev, dict[str, Any]]:
+    """Rows 23 / 24: targeted repair while strikes < 2, else RESAMPLE (the guard lives in the FSM)."""
+    return Ev.REPAIR_DECIDE, {"strikes": s.ctx.strikes}
+
+
+def handle_resample(s: StepCtx) -> tuple[Ev, dict[str, Any]]:
+    """Rows 25 / 26: a fresh context on the next model while resamples < 3, else an honest ABSTAIN."""
+    return Ev.RESAMPLE_DECIDE, {"resamples": s.ctx.resamples}
+
+
+def _verdict_value(v: Verdict | None) -> str | None:
+    return None if v is None else v.value
+
+
+def abstain_evidence(conn: Conn, run_id: UUID, ctx: RunCtx) -> dict[str, Any]:
+    """The "cannot complete + evidence" bundle (row 26): strikes, attempts, gate trail, worst-of-attempts."""
+    rows = conn.execute(
+        "SELECT kind, payload FROM events WHERE run_id = %s AND kind IN ('fsm.transition', 'gate.result') "
+        "ORDER BY seq",
+        (run_id,),
+    ).fetchall()
+    strikes: list[dict[str, str]] = []
+    digests: list[str] = []
+    gates: list[dict[str, Any]] = []
+    for r in rows:
+        p = r["payload"]
+        if r["kind"] == "fsm.transition" and "row" in p:
+            strikes += [{"row": p["row"], "strike": a["arg"]} for a in p["actions"] if a["kind"] == "strike"]
+            d = (p.get("evidence") or {}).get("patch_sha256")
+            if p["event"] == Ev.DIFF_EMITTED.value and d and d not in digests:
+                digests.append(d)
+        elif r["kind"] == "gate.result":
+            gates.append({k: p[k] for k in ("gate", "tier", "event", "ok", "step", "origin") if k in p})
+    verdicts: dict[str, str] = {}
+    if digests:
+        for v in conn.execute(
+            "SELECT patch_digest, worst FROM patch_verdicts WHERE patch_digest = ANY(%s)",
+            ([bytes.fromhex(d) for d in digests],),
+        ).fetchall():
+            verdicts[bytes(v["patch_digest"]).hex()] = str(v["worst"])
+    patches = [{"patch_sha256": d, "worst": verdicts.get(d)} for d in digests]
+    all_worst = [Verdict(p["worst"]) for p in patches if p["worst"]]
+    return {
+        "reason": ctx.reason,
+        "run_verdict": ctx.run_verdict.value if ctx.run_verdict else None,
+        "attempts": ctx.attempts,
+        "resamples": ctx.resamples,
+        "strikes": strikes,
+        "patches": patches,
+        "worst_of_attempts": _verdict_value(worst(*all_worst)),
+        "gates": gates[-40:],
+    }
+
+
 DEFAULT_HANDLERS: dict[State, Handler] = {
     State.INTAKE: handle_intake,
     State.BASELINE: handle_baseline,
+    State.HOLDOUT_FORGE: handle_holdout,
     State.PATCH: handle_patch,
     State.ASSEMBLE: handle_assemble,
     State.ORACLE: handle_oracle,
+    State.SPRT: handle_sprt,
+    State.WITNESS: handle_witness,
+    State.REPAIR: handle_repair,
+    State.RESAMPLE: handle_resample,
 }
 
 
@@ -513,6 +903,8 @@ class Kernel:
     router_factory: RouterFactory | None = None
     provider: SandboxProvider | None = None
     oracle_image: ImageRef | None = None
+    witness_image: ImageRef | None = None
+    budget: Budget = field(default_factory=Budget)
     manifests: dict[UUID, BaselineManifest] = field(default_factory=dict)
     baseline_cache: dict[str, dict[str, Any]] = field(default_factory=dict)
     routers: dict[UUID, Router] = field(default_factory=dict)
@@ -603,6 +995,10 @@ class Kernel:
                 {**Transition(t.row, t.src, t.dst, t.event, t.actions, new_ctx).to_json(),
                  "evidence": _jsonable(payload)},
             )
+            if new_ctx.state is State.ABSTAIN:
+                # The run-level verdict record: negative results carry their evidence too (row 26/31).
+                events.append(s.conn, s.run.run_id, "verdict",
+                              {"outcome": "ABSTAIN", **abstain_evidence(s.conn, s.run.run_id, new_ctx)})
         return Transition(t.row, t.src, t.dst, t.event, t.actions, new_ctx)
 
 

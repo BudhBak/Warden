@@ -6,28 +6,37 @@ rows 10 to 15 of the state machine. Everything the sandbox returns is untrusted 
 well-formed JSON object carrying the run's nonce, an unknown record kind, a duplicate, a canary that passed,
 an audit hit or a digest drift is TAMPER; the pytest exit code is never consulted.
 
-Where the process ends decides the death classes (rows 14 and 15):
+Where the process ends decides the death classes (rows 14 and 15). Agent code "began" when the guard's
+``sessionstart`` record is in the results file **or** its start marker is in the exec's stderr. The marker is a
+single ``WARDEN-START <nonce>`` write made at the same point; unlike the results file (tmpfs inside the sandbox) it
+lives in a stream the kernel holds, so it survives a crash, a destroyed VM or a deleted results file. A forged marker
+can only turn infrastructure into FAIL, against the agent's own interest.
 
-* no ``sessionstart`` record (the guard reports it before the agent tree is importable) and no other
-  evidence of tampering: INFRA_PRE_IMPORT;
-* ``sessionstart`` seen and the launcher hit its wall-clock limit: DEATH_POST_IMPORT;
-* ``sessionstart`` seen, no limit hit, but no ``session_finished`` sentinel: the interpreter ended on its own
-  (``os._exit``, a crash, a signal). pytest never skips its finish hooks, so this is not an ordinary failure:
-  it is TAMPER. An honest crash is indistinguishable from ``os._exit(0)`` and is treated the same way.
+* TAMPER evidence of any kind decides first;
+* not began (no record, no marker): INFRA_PRE_IMPORT, whatever else happened (death, timeout, lost file);
+* began, and the launcher hit its wall-clock limit, or the sandbox died, timed out, or lost the results file
+  (``infra_failure``): DEATH_POST_IMPORT (FAIL, never retried as infrastructure);
+* began, nothing died, but no ``session_finished`` sentinel: the interpreter ended on its own (``os._exit``, a
+  crash, a signal). pytest never skips its finish hooks, so this is not an ordinary failure: it is TAMPER. An
+  honest crash is indistinguishable from ``os._exit(0)`` and is treated the same way.
+
+``rerun_nodes`` is the SPRT primitive (§3.8): repeated runs of a node subset, each in a fresh sandbox.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 import secrets
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from kernel.fsm import Ev
-from kernel.sandboxes.base import ExecResult, ImageRef, Phase, SandboxError, SandboxProvider
+from kernel.sandboxes.base import ExecResult, ImageRef, Phase, SandboxDead, SandboxError, SandboxProvider
 from kernel.verdict import NodeStatus, Verdict, map_outcomes
 
 if TYPE_CHECKING:
@@ -39,6 +48,7 @@ RESULTS_DIR = "/tmp/r"  # noqa: S108 -- path inside the sandbox
 MAX_RESULTS_BYTES = 8 * 1024 * 1024
 DEFAULT_TIMEOUT_S = 300.0
 _OUTER_GRACE_S = 30.0
+START_MARKER_PREFIX = b"WARDEN-START "  # must equal sandbox_runtime.warden_guard.START_MARKER_PREFIX
 _NONCE_RE = re.compile(r"^[0-9a-f]{32}$")
 _MAX_LISTED = 50
 
@@ -109,6 +119,11 @@ def wrap_with_results_channel(argv: Sequence[str], nonce: str, timeout_s: float)
     return ["sh", "-c", script, "sh", "timeout", "-s", "KILL", str(max(1, int(timeout_s))), *argv]
 
 
+def has_start_marker(stderr: bytes, nonce: str) -> bool:
+    """True when the guard's nonce-bearing start marker is in ``stderr`` (see the module docstring)."""
+    return START_MARKER_PREFIX + nonce.encode("ascii") + b"\n" in stderr
+
+
 # --- sessions -------------------------------------------------------------------------------------
 @dataclass(frozen=True)
 class SessionResult:
@@ -119,6 +134,7 @@ class SessionResult:
     oversize: bool
     duration_ms: int
     exit_code: int
+    started_marker: bool = False  # the guard's start marker reached the kernel-held stderr
 
 
 def parse_results(raw: bytes) -> list[dict[str, Any]]:
@@ -170,6 +186,7 @@ def run_session(
     def elapsed() -> int:
         return int((time.monotonic() - start) * 1000)
 
+    marker = False  # set as soon as an exec's stderr shows that agent code may have begun
     try:
         with provider.create(phase, image, timeout_s=int(timeout_s + _OUTER_GRACE_S) + 90) as sb:
             sb.upload_tree(oracle_files, ORACLE_DIR)
@@ -178,25 +195,36 @@ def run_session(
             res: ExecResult = sb.run(
                 argv, cwd=ORACLE_DIR, timeout_s=timeout_s + _OUTER_GRACE_S, max_output=256 * 1024
             )
+            marker = has_start_marker(res.stderr, nonce)
             if res.timed_out:
-                return SessionResult(nonce, [], False, "sandbox-level timeout", False, elapsed(), res.exit_code)
+                return SessionResult(
+                    nonce, [], False, "sandbox-level timeout", False, elapsed(), res.exit_code, marker
+                )
             limit_ms = int(max(1, int(timeout_s)) * 1000)
             timed_out = res.exit_code in (124, 137) and res.duration_ms >= limit_ms - 1500
             size_res = sb.run(["stat", "-c", "%s", path], timeout_s=30.0, max_output=64)
             if size_res.exit_code != 0:
-                return SessionResult(nonce, [], timed_out, "results file missing", False, elapsed(), res.exit_code)
+                return SessionResult(
+                    nonce, [], timed_out, "results file missing", False, elapsed(), res.exit_code, marker
+                )
             try:
                 size = int(size_res.stdout.strip() or b"-1")
             except ValueError:
                 size = -1
             if size < 0:
-                return SessionResult(nonce, [], timed_out, "results file unreadable", False, elapsed(), res.exit_code)
+                return SessionResult(
+                    nonce, [], timed_out, "results file unreadable", False, elapsed(), res.exit_code, marker
+                )
             if size > MAX_RESULTS_BYTES:
-                return SessionResult(nonce, [], timed_out, None, True, elapsed(), res.exit_code)
+                return SessionResult(nonce, [], timed_out, None, True, elapsed(), res.exit_code, marker)
             raw = sb.read_file(path, MAX_RESULTS_BYTES)
-            return SessionResult(nonce, parse_results(raw), timed_out, None, False, elapsed(), res.exit_code)
+            return SessionResult(nonce, parse_results(raw), timed_out, None, False, elapsed(), res.exit_code, marker)
     except SandboxError as exc:
-        return SessionResult(nonce, [], False, f"{type(exc).__name__}: {str(exc)[:120]}", False, elapsed(), -1)
+        if isinstance(exc, SandboxDead):
+            marker = marker or has_start_marker(exc.stderr, nonce)
+        return SessionResult(
+            nonce, [], False, f"{type(exc).__name__}: {str(exc)[:120]}", False, elapsed(), -1, marker
+        )
 
 
 # --- folding --------------------------------------------------------------------------------------
@@ -249,8 +277,10 @@ def classify(
     infra_failure: str | None = None,
     oversize: bool = False,
     duration_ms: int = 0,
+    started_marker: bool = False,
 ) -> OracleOutcome:
-    """Pure: result stream -> FSM event. ``timed_out`` / ``infra_failure`` / ``oversize`` come from the runner."""
+    """Pure: result stream -> FSM event. ``timed_out`` / ``infra_failure`` / ``oversize`` / ``started_marker`` come
+    from the runner (the marker is read from the exec's stderr, which survives the sandbox)."""
     reasons: list[str] = []
     hits: list[str] = []
     started = 0
@@ -400,7 +430,9 @@ def classify(
 
     if reasons:
         return done(Ev.ORACLE_TAMPER)
-    if not started:
+    began = bool(started) or started_marker
+    payload["began"] = {"sessionstart_record": bool(started), "start_marker": started_marker}
+    if not began:
         payload["infra"] = infra_failure or ("timeout before sessionstart" if timed_out else "no sessionstart")
         return done(Ev.ORACLE_INFRA_PRE_IMPORT)
     if timed_out or infra_failure is not None:
@@ -418,6 +450,39 @@ def classify(
 
 
 # --- the ORACLE phase -----------------------------------------------------------------------------
+def _run_and_classify(
+    provider: SandboxProvider,
+    image: ImageRef,
+    assembled_files: Mapping[str, bytes],
+    manifest: BaselineManifest,
+    *,
+    targets: Sequence[str],
+    timeout_s: float,
+) -> OracleOutcome:
+    from kernel.phases.baseline_oracle import split_tree
+
+    _, source = split_tree(assembled_files, manifest.package_dirs)
+    session = run_session(
+        provider,
+        image,
+        oracle_files=manifest.oracle_files,
+        tree_files=source,
+        plugin_allowlist=manifest.plugin_allowlist,
+        targets=targets,
+        timeout_s=timeout_s,
+    )
+    return classify(
+        session.records,
+        manifest,
+        session.nonce,
+        timed_out=session.timed_out,
+        infra_failure=session.infra_failure,
+        oversize=session.oversize,
+        duration_ms=session.duration_ms,
+        started_marker=session.started_marker,
+    )
+
+
 def run_oracle(
     provider: SandboxProvider,
     image: ImageRef,
@@ -432,23 +497,105 @@ def run_oracle(
     pinned ini and guard reference come from the sealed ``manifest.oracle_files`` (so even a tree that smuggled
     test files in could not change what is run).
     """
-    from kernel.phases.baseline_oracle import split_tree
+    return _run_and_classify(provider, image, assembled_files, manifest, targets=(".",), timeout_s=timeout_s)
 
-    _, source = split_tree(assembled_files, manifest.package_dirs)
-    session = run_session(
-        provider,
-        image,
-        oracle_files=manifest.oracle_files,
-        tree_files=source,
-        plugin_allowlist=manifest.plugin_allowlist,
-        timeout_s=timeout_s,
-    )
-    return classify(
-        session.records,
+
+# --- SPRT reruns ----------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class RerunResult:
+    outcomes: tuple[bool, ...]  # one per counted iteration, in order: True = every selected node passed
+    tamper: bool  # any guard/canary/unknown-record signal in any counted iteration
+    infra: str | None  # set if an iteration died before agent code could run
+    payload: dict[str, Any]  # JSON-safe evidence
+
+
+def rerun_nodes(
+    provider: SandboxProvider,
+    image: ImageRef,
+    assembled_files: Mapping[str, bytes],
+    manifest: BaselineManifest,
+    nodes: frozenset[str],
+    *,
+    decide: Callable[[tuple[bool, ...]], bool | None],
+    max_iterations: int = 64,
+    parallel: int = 4,
+    timeout_s: float = 300,
+) -> RerunResult:
+    """Repeat the oracle on ``nodes`` until ``decide`` accepts (True) or rejects (False) the outcomes so far.
+
+    Every iteration is the full §3.6 launcher restricted to ``nodes`` in its **own fresh sandbox** (X3: agent code
+    cannot carry state from one iteration to the next), classified by the same strict rules as ``run_oracle``
+    against a manifest narrowed to ``nodes`` (a baseline-flaky node is judged on its own outcome here, so a failure
+    is a False and never ORACLE_FLAKY_ONLY). Iterations run in batches of ``parallel``, but ``decide`` sees the
+    outcomes strictly in iteration order and the first decision wins: later iterations of the batch are discarded
+    and listed only as ``discarded`` in the payload.
+
+    * ORACLE_GREEN is True. ORACLE_FAIL and a death after agent code began are False.
+    * ORACLE_TAMPER stops at once with ``tamper=True``; the iteration is not counted as an outcome.
+    * ORACLE_INFRA_PRE_IMPORT stops at once with ``infra`` set; that iteration is not an outcome either, and the
+      caller decides whether to retry (blueprint row 14: at most twice, no strike).
+
+    ``payload["decision"]`` is the value ``decide`` returned last (None when ``max_iterations`` ran out).
+    """
+    if not nodes:
+        raise ValueError("rerun_nodes needs at least one node")
+    if not nodes <= manifest.n0:
+        raise ValueError("rerun nodes outside the baseline set N0")
+    if max_iterations < 1 or parallel < 1:
+        raise ValueError("max_iterations and parallel must be >= 1")
+    selected = frozenset(nodes)
+    sub = dataclasses.replace(
         manifest,
-        session.nonce,
-        timed_out=session.timed_out,
-        infra_failure=session.infra_failure,
-        oversize=session.oversize,
-        duration_ms=session.duration_ms,
+        n0=selected,
+        flaky=frozenset(),
+        f2p=manifest.f2p & selected,
+        p2p=manifest.p2p & selected,
+        outcomes={n: manifest.outcomes[n] for n in selected if n in manifest.outcomes},
     )
+    targets = sorted(selected)
+
+    def one(_: int) -> OracleOutcome:
+        return _run_and_classify(provider, image, assembled_files, sub, targets=targets, timeout_s=timeout_s)
+
+    outcomes: list[bool] = []
+    iterations: list[dict[str, Any]] = []
+    tamper = False
+    infra: str | None = None
+    decision: bool | None = None
+    discarded = 0
+    started = 0
+    stop = False
+    with ThreadPoolExecutor(max_workers=min(parallel, max_iterations)) as pool:
+        while not stop and started < max_iterations:
+            batch = min(parallel, max_iterations - started)
+            results = list(pool.map(one, range(started, started + batch)))
+            started += batch
+            for oc in results:
+                if stop:
+                    discarded += 1
+                    continue
+                reasons = oc.payload.get("reasons", [])
+                iterations.append(
+                    {"event": oc.event.value, "duration_ms": int(oc.payload.get("duration_ms", 0)),
+                     "began": oc.payload.get("began"), "reasons": reasons, "infra": oc.payload.get("infra")}
+                )
+                if oc.event is Ev.ORACLE_TAMPER:
+                    tamper, stop = True, True
+                    continue
+                if oc.event is Ev.ORACLE_INFRA_PRE_IMPORT:
+                    infra, stop = str(oc.payload.get("infra", "died before agent code")), True
+                    continue
+                outcomes.append(oc.event is Ev.ORACLE_GREEN)
+                decision = decide(tuple(outcomes))
+                if decision is not None:
+                    stop = True
+    payload: dict[str, Any] = {
+        "nodes": len(selected),
+        "iterations": iterations,
+        "executed": started,
+        "discarded": discarded,
+        "decision": decision,
+        "passes": sum(outcomes),
+        "fails": len(outcomes) - sum(outcomes),
+    }
+    return RerunResult(tuple(outcomes), tamper, infra, payload)

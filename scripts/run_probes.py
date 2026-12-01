@@ -30,6 +30,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from kernel import envfile  # noqa: E402
 from kernel.phases.lift import lift, target_params  # noqa: E402
 from kernel.sandboxes.base import ImageRef, Phase  # noqa: E402
 from witness_runtime import strictjson  # noqa: E402
@@ -38,20 +39,8 @@ DOCKER_REF = "python:3.12-slim"
 
 
 def load_dotenv(path: Path) -> list[str]:
-    """Minimal KEY=VALUE loader. Never prints values. Existing env vars win."""
-    loaded: list[str] = []
-    if not path.exists():
-        return loaded
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        k, _, v = line.partition("=")
-        k, v = k.strip().removeprefix("export ").strip(), v.strip().strip('"').strip("'")
-        if k and k not in os.environ:
-            os.environ[k] = v
-            loaded.append(k)
-    return loaded
+    """BOM-tolerant ``.env`` loader (``kernel.envfile``). Never prints values. Existing env vars win."""
+    return envfile.load(path)
 
 
 def ms(t0: float) -> int:
@@ -73,7 +62,7 @@ def probe_latency(template: str) -> dict[str, Any]:
         from kernel.sandboxes.e2b import E2BProvider
 
         prov: Any = E2BProvider()
-        img = ImageRef("oracle", template, f"e2b:{template}@unversioned")
+        img = prov.resolve_template(template, "oracle")
         backend = "e2b"
     else:
         prov, img = _docker_provider()
@@ -127,7 +116,7 @@ def probe_privileges(template: str) -> dict[str, Any]:
         from kernel.sandboxes.e2b import E2BProvider
 
         prov: Any = E2BProvider()
-        img = ImageRef("oracle", template, f"e2b:{template}@unversioned")
+        img = prov.resolve_template(template, "oracle")
         backend = "e2b"
     else:
         prov, img = _docker_provider()

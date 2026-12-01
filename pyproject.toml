@@ -50,6 +50,8 @@ exclude = ["tests/fixtures/"]
 testpaths = ["tests"]
 markers = [
     "db: requires a live Postgres (WARDEN_TEST_DSN or local docker)",
-    "e2b: requires E2B_API_KEY and network",
+    "e2b: live E2B sandboxes (E2B_API_KEY, network, credits); run explicitly with -m e2b",
     "docker: requires a local docker daemon",
+    "live: calls real LLM providers (claude CLI subscription / GROQ_API_KEY); run explicitly with -m live",
 ]
+addopts = "-m 'not live and not e2b'"

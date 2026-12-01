@@ -66,6 +66,14 @@ class _ExitExc(_Exc):
         self.stdout, self.stderr, self.exit_code = stdout, stderr, exit_code
 
 
+class _BadArg(_Exc):
+    pass
+
+
+class _Timeout(_Exc):
+    pass
+
+
 class _FakeSbx:
     def __init__(self, kwargs: dict[str, Any]) -> None:
         self.kwargs = kwargs
@@ -79,6 +87,21 @@ class _FakeSbx:
                 outer.cmds.append((cmd, kw))
                 if "exit7" in cmd:
                     raise _ExitExc("o", "e", 7)
+                if "badarg" in cmd:
+                    raise _BadArg("cwd '/nope' does not exist")
+                if "stream" in cmd:
+                    # the real SDK invokes the callbacks as output arrives, then raises if the command is cut short
+                    kw["on_stderr"]("WARDEN-START abc\n")
+                    kw["on_stdout"]("partial ")
+                    kw["on_stdout"]("out")
+                    kw["on_stderr"]("é" * 40)
+                    if "streamdie" in cmd:
+                        raise _Exc("vm gone")
+                    if "streamtimeout" in cmd:
+                        raise _Timeout("deadline")
+                    if "streamexit" in cmd:
+                        raise _ExitExc("", "", 3)  # the exception's own copy is empty: callbacks are the truth
+                    return types.SimpleNamespace(stdout="partial out", stderr="", exit_code=0)
                 return types.SimpleNamespace(stdout="hi", stderr="", exit_code=0)
 
         class _Files:
@@ -111,7 +134,8 @@ def _fake_sdk(created: list[_FakeSbx]) -> Any:
     return types.SimpleNamespace(
         Sandbox=types.SimpleNamespace(create=create),
         CommandExitException=_ExitExc,
-        TimeoutException=type("T", (_Exc,), {}),
+        TimeoutException=_Timeout,
+        InvalidArgumentException=_BadArg,
         SandboxException=_Exc,
     )
 
@@ -256,3 +280,109 @@ def test_docker_read_file_cap_and_stdin(provider: Any, img: ImageRef) -> None:
         assert len(box.read_file("/tmp/big", 6000)) == 5000
         with pytest.raises(SandboxError):
             box.read_file("/tmp/big", 100)
+
+
+def test_e2b_creates_work_root_and_bad_argument_is_not_death(fake_e2b: list[_FakeSbx]) -> None:
+    """Live finding (Dec 1): the base template has no /w, and a bad cwd raised InvalidArgumentException, which
+    the adapter had reported as SandboxDead. A kernel-side argument error must never look like a VM death."""
+    from kernel.sandboxes.base import ImageRef, Phase, SandboxError
+    from kernel.sandboxes.e2b import E2BProvider
+
+    box = E2BProvider(api_key="k").create(Phase.ORACLE, ImageRef("oracle", "t", "e2b:warden-oracle@unversioned"))
+    sbx = fake_e2b[-1]
+    assert any(c.startswith("mkdir -p /w") and kw.get("user") == "root" for c, kw in sbx.cmds)
+    with pytest.raises(SandboxError) as ei:
+        box.run(["badarg"])
+    assert type(ei.value) is SandboxError and not sbx.killed
+
+
+def _e2b_box(fake_e2b: list[_FakeSbx]) -> Any:
+    from kernel.sandboxes.e2b import E2BProvider
+
+    return E2BProvider(api_key="k").create(Phase.ORACLE, ImageRef("oracle", "t", "e2b:warden-oracle@unversioned"))
+
+
+def test_e2b_streams_output_through_callbacks(fake_e2b: list[_FakeSbx]) -> None:
+    box = _e2b_box(fake_e2b)
+    r = box.run(["stream"])
+    assert (r.exit_code, r.stdout, r.timed_out) == (0, b"partial out", False)
+    assert r.stderr.startswith(b"WARDEN-START abc\n")
+    assert callable(fake_e2b[-1].cmds[-1][1]["on_stdout"]) and callable(fake_e2b[-1].cmds[-1][1]["on_stderr"])
+
+
+def test_e2b_death_and_timeout_keep_the_partial_output(fake_e2b: list[_FakeSbx]) -> None:
+    from kernel.sandboxes.base import SandboxDead
+
+    box = _e2b_box(fake_e2b)
+    with pytest.raises(SandboxDead) as ei:
+        box.run(["streamdie"])
+    assert ei.value.stdout == b"partial out" and ei.value.stderr.startswith(b"WARDEN-START abc\n")
+    assert fake_e2b[-1].killed
+
+    box2 = _e2b_box(fake_e2b)
+    r = box2.run(["streamtimeout"])
+    assert r.timed_out and r.exit_code == -1
+    assert r.stdout == b"partial out" and r.stderr.startswith(b"WARDEN-START abc\n")
+    assert fake_e2b[-1].killed
+
+    box3 = _e2b_box(fake_e2b)
+    r3 = box3.run(["streamexit"])
+    assert r3.exit_code == 3 and r3.stdout == b"partial out" and r3.stderr.startswith(b"WARDEN-START abc\n")
+    assert not fake_e2b[-1].killed
+
+
+def test_e2b_output_cap_keeps_the_head_and_flags_truncation(fake_e2b: list[_FakeSbx]) -> None:
+    box = _e2b_box(fake_e2b)
+    r = box.run(["stream"], max_output=20)
+    assert r.stderr == b"WARDEN-START abc\n" + "é".encode()[:1] + b"" or len(r.stderr) == 20
+    assert r.stderr[:17] == b"WARDEN-START abc\n" and r.truncated and r.stdout == b"partial out"
+
+
+def test_e2b_exit_exception_without_callbacks_uses_its_own_output(fake_e2b: list[_FakeSbx]) -> None:
+    box = _e2b_box(fake_e2b)
+    r = box.run(["exit7"])
+    assert (r.exit_code, r.stdout, r.stderr) == (7, b"o", b"e")
+
+
+def test_sandbox_dead_defaults_carry_no_output() -> None:
+    from kernel.sandboxes.base import SandboxDead
+
+    exc = SandboxDead("gone")
+    assert (exc.stdout, exc.stderr, str(exc)) == (b"", b"", "gone")
+    assert isinstance(exc, SandboxError)
+
+
+@pytest.mark.docker
+@needs_docker
+def test_docker_timeout_returns_the_partial_output(provider: Any, img: ImageRef) -> None:
+    box = provider.create(Phase.SUT, img)
+    try:
+        r = box.run(["sh", "-c", "echo started >&2; echo out; sleep 30"], timeout_s=3)
+        assert r.timed_out and r.stderr == b"started\n" and r.stdout == b"out\n"
+    finally:
+        box.kill()
+
+
+@pytest.mark.docker
+@needs_docker
+def test_docker_dead_container_raises_with_the_partial_output(provider: Any, img: ImageRef) -> None:
+    import threading
+    import time
+
+    from kernel.sandboxes.base import SandboxDead
+    from kernel.sandboxes.docker_local import _docker
+
+    box = provider.create(Phase.SUT, img)
+    try:
+        def remove() -> None:
+            time.sleep(3)
+            _docker("rm", "-f", box._cid, timeout=60)
+
+        threading.Thread(target=remove, daemon=True).start()
+        with pytest.raises(SandboxDead) as ei:
+            box.run(["sh", "-c", "echo marker >&2; echo out; sleep 60"], timeout_s=50)
+        assert ei.value.stderr == b"marker\n" and ei.value.stdout == b"out\n"
+        with pytest.raises(SandboxDead):
+            box.run(["true"])
+    finally:
+        box.kill()

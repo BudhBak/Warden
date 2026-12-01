@@ -114,12 +114,15 @@ class DockerSandbox:
             out, err = proc.communicate(input=stdin, timeout=timeout_s)
         except subprocess.TimeoutExpired:
             proc.kill()
-            proc.communicate()
+            out, err = proc.communicate()  # what the CLI already relayed survives the kill
             self.kill()  # a timeout kills the whole sandbox, so no process can linger
-            return ExecResult(-1, b"", b"", True, int((time.monotonic() - start) * 1000))
+            return ExecResult(
+                -1, out[:max_output], err[:max_output], True, int((time.monotonic() - start) * 1000),
+                len(out) > max_output or len(err) > max_output,
+            )
         if not self._is_running():
             self._dead = True
-            raise SandboxDead("container died during command")
+            raise SandboxDead("container died during command", stdout=out[:max_output], stderr=err[:max_output])
         truncated = len(out) > max_output or len(err) > max_output
         return ExecResult(
             int(proc.returncode),

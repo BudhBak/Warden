@@ -19,7 +19,9 @@ maps it to FSM row 29 (DEGRADED, fail closed). Unverified work is never passed t
 
 from __future__ import annotations
 
+import json
 import random
+import shutil
 import time
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
@@ -29,7 +31,9 @@ from typing import Any, Final, Protocol
 
 import httpx
 
+from kernel.llm import schema
 from kernel.llm.chaos import ChaosTransport
+from kernel.llm.claude_cli import ClaudeCLITransport
 from kernel.llm.errors import (
     AllProvidersOpen,
     ConfigError,
@@ -40,15 +44,22 @@ from kernel.llm.errors import (
 )
 from kernel.llm.providers import (
     ANTHROPIC_URL,
+    CLAUDE_CLI_URL,
+    CLI_OPUS,
     DEFAULT_ALT_MODEL,
     DEFAULT_HAIKU_MODEL,
     DEFAULT_PATCHER_MODEL,
+    GROQ_FAST_MODEL,
+    GROQ_PRIMARY_MODEL,
+    GROQ_SECONDARY_MODEL,
+    GROQ_URL,
     OPENAI_URL,
     OPENROUTER_URL,
     LLMRequest,
     LLMResponse,
     Message,
     Provider,
+    groq_vendor,
 )
 
 __all__ = [
@@ -77,6 +88,7 @@ _RETRY_LIMITS: Final[dict[ErrorClass, int]] = {
     ErrorClass.CONNECT_ERROR: 3,
     ErrorClass.STREAM_ABORTED: 3,
     ErrorClass.TIMEOUT_AFTER_DISPATCH: 2,
+    ErrorClass.SCHEMA_INVALID: 1,  # vendor-side schema enforcement rejected the sample (e.g. Groq json_validate_failed)
 }
 
 
@@ -259,12 +271,22 @@ def _key(env: Mapping[str, str], name: str) -> str | None:
     return value or None
 
 
-def default_chains(env: Mapping[str, str]) -> dict[str, list[Provider]]:
-    """Per-role fallback chains from the environment; providers lacking an API key are absent."""
-    anth = _key(env, "ANTHROPIC_API_KEY")
+def default_chains(env: Mapping[str, str], *, claude_exe: str | None = None) -> dict[str, list[Provider]]:
+    """Per-role fallback chains from the environment; providers lacking a credential are absent.
+
+    * ``patcher``: Claude Sonnet via the local CLI (subscription; ``claude_exe`` from ``shutil.which``), then the
+      paid Anthropic API only if ``WARDEN_ALLOW_ANTHROPIC_API=1``, OpenRouter, OpenAI, then the Groq models.
+    * ``patcher_resample``: Opus first (blueprint §4: "Sonnet 5.5 → Opus 5.5 on resample → alternate vendor").
+    * ``patcher_alt``: the patcher chain without the primary vendor (later resamples).
+    * ``forger``: only vendors different from the patcher's primary vendor (X4 independence).
+    """
+    anth = _key(env, "ANTHROPIC_API_KEY") if env.get("WARDEN_ALLOW_ANTHROPIC_API") == "1" else None
     orr = _key(env, "OPENROUTER_API_KEY")
     oai = _key(env, "OPENAI_API_KEY")
+    groq = _key(env, "GROQ_API_KEY")
+    cli = claude_exe if env.get("WARDEN_CLAUDE_CLI", "1") != "0" else None
     sonnet = env.get("WARDEN_PATCHER_MODEL") or DEFAULT_PATCHER_MODEL
+    opus = env.get("WARDEN_RESAMPLE_MODEL") or CLI_OPUS
     haiku = env.get("WARDEN_CLAIMS_MODEL") or DEFAULT_HAIKU_MODEL
     alt = env.get("WARDEN_ALT_MODEL") or DEFAULT_ALT_MODEL
     alt_vendor = alt.split("/", 1)[0] if "/" in alt else "openai"
@@ -272,6 +294,8 @@ def default_chains(env: Mapping[str, str]) -> dict[str, list[Provider]]:
 
     def claude(model: str, tag: str) -> list[Provider]:
         out: list[Provider] = []
+        if cli:
+            out.append(Provider(f"claude-cli-{tag}", "anthropic", CLAUDE_CLI_URL, "", model, "claude_cli"))
         if anth:
             out.append(Provider(f"anthropic-{tag}", "anthropic", ANTHROPIC_URL, anth, model, "anthropic"))
         if orr:
@@ -285,16 +309,42 @@ def default_chains(env: Mapping[str, str]) -> dict[str, list[Provider]]:
         alt_chain.append(Provider("openrouter-alt", alt_vendor, OPENROUTER_URL, orr, alt, "openai_compat"))
     if oai and alt_vendor == "openai":
         alt_chain.append(Provider("openai-alt", "openai", OPENAI_URL, oai, alt_bare, "openai_compat"))
+    groq_chain: list[Provider] = []
+    if groq:
+        for tag, model in (
+            ("primary", env.get("WARDEN_GROQ_PRIMARY_MODEL") or GROQ_PRIMARY_MODEL),
+            ("fast", env.get("WARDEN_GROQ_FAST_MODEL") or GROQ_FAST_MODEL),
+            ("secondary", env.get("WARDEN_GROQ_SECONDARY_MODEL") or GROQ_SECONDARY_MODEL),
+        ):
+            # gpt-oss under strict json_schema with greedy decoding (temperature 0) returned json_validate_failed
+            # with an empty generation 3/3 times (Dec 1); temperature 1 (the vendor's recommendation) passed 3/3.
+            temp = 1000 if model.startswith("openai/gpt-oss") else None
+            # Strict json_schema failed 6/8 for gpt-oss-120b while json_object mode gave 7/7 schema-valid
+            # replies (Dec 1), so Groq routes use JSON mode; the router validates the schema locally either way.
+            groq_chain.append(Provider(f"groq-{tag}", groq_vendor(model), GROQ_URL, groq, model, "openai_compat",
+                                       temperature_override=temp, schema_mode="json_object"))
 
-    patcher = claude(sonnet, "patcher") + alt_chain
+    others = alt_chain + groq_chain
+    patcher = claude(sonnet, "patcher") + others
     if not patcher:
-        raise ConfigError("no provider has an API key (ANTHROPIC_API_KEY / OPENROUTER_API_KEY / OPENAI_API_KEY)")
+        raise ConfigError(
+            "no LLM provider is configured (claude CLI / GROQ_API_KEY / OPENROUTER_API_KEY / OPENAI_API_KEY)"
+        )
     primary_vendor = patcher[0].vendor
-    forger = [p for p in alt_chain if p.vendor != primary_vendor]
+    forger = [p for p in others if p.vendor != primary_vendor]
     if not forger:
         raise ConfigError("no provider with a vendor different from the patcher's primary vendor is configured")
-    small = claude(haiku, "haiku") + alt_chain
-    return {"patcher": patcher, "forger": forger, "claims": list(small), "explainer": list(small)}
+    resample = claude(opus, "resample") + patcher
+    patcher_alt = [p for p in patcher if p.vendor != primary_vendor]
+    small = claude(haiku, "haiku") + others
+    return {
+        "patcher": patcher,
+        "patcher_resample": resample,
+        "patcher_alt": patcher_alt or list(patcher),
+        "forger": forger,
+        "claims": list(small),
+        "explainer": list(small),
+    }
 
 
 EventSink = Callable[[str, dict[str, Any]], None]
@@ -328,7 +378,8 @@ class Router:
         self.rng = rng or random.Random()  # noqa: S311  (backoff jitter, not security)
         self._emit_cb: EventSink = on_event or _noop_sink
         self._verify = verify_before_retry or _default_verify
-        self._inner = transport or httpx.HTTPTransport()
+        # Default transport: real HTTP, with requests to claude-cli.invalid answered by the local CLI.
+        self._inner = transport or ClaudeCLITransport(httpx.HTTPTransport(), exe=shutil.which("claude"))
         self._chaos_seed = chaos_seed
         self._chaos_start = chaos_start_index
         self._chaos: ChaosTransport | None = None
@@ -441,7 +492,14 @@ class Router:
                     cls = ErrorClass.STREAM_ABORTED
             if cls is None and parsed is not None:
                 breaker.record(True, duration)
-                err = validator(parsed.text) if validator else None
+                err = None
+                if request.response_schema is not None:
+                    err = schema.check_text(request.response_schema, parsed.text)
+                    if err is None:  # hand callers canonical JSON (no fences, no whitespace variance)
+                        canon = json.dumps(schema.extract(parsed.text), ensure_ascii=False, separators=(",", ":"))
+                        parsed = replace(parsed, text=canon)
+                if err is None and validator:
+                    err = validator(parsed.text)
                 if err is None:
                     return parsed
                 if reasks >= SCHEMA_REASKS:
@@ -485,6 +543,8 @@ class Router:
             elif cls is ErrorClass.BAD_REQUEST:
                 breaker.record_ignored()
                 return last
+            elif cls is ErrorClass.SCHEMA_INVALID:
+                breaker.record_ignored()  # a bad sample says nothing about provider health
             else:
                 breaker.record(False, duration)
             limit = _RETRY_LIMITS.get(cls, 0)

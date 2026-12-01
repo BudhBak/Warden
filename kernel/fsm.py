@@ -13,6 +13,11 @@ lettered variants, so that every (state, event) pair is decided by exactly one r
 * 14w/14x  the same infra rule applied to WITNESS before any input reaches agent code (§3.7.3: inputs
        are fixed before contact, so a pre-contact failure is attributable to infra).
 * 18n  WITNESS skipped because the holdout is N/A (row 5). The certificate prints N/A.
+* 6n   PATCH ended without a diff (identical-call loop breaker or per-attempt step cap): REPAIR with
+       strike(NO_DIFF), so a looping Patcher consumes the repair/resample budget like any failed attempt.
+* 17t  a guard / canary / unknown-record signal during an SPRT rerun: same actions as row 11 (TAMPER).
+* 6b   a run-level budget (tokens, dollars, wall-clock) is exhausted in an LLM state: ABSTAIN, run verdict
+       INCONCLUSIVE ("per-run caps ... that *terminate*", §3.3 Budgets). No patch digest is involved.
 * 15/17/19 carry explicit strikes (SANDBOX_DEATH, FLAKY, HOLDOUT_FAIL), so that every entry into
   REPAIR consumes budget and the repair <= 2 / resample <= 3 caps terminate (§3.3 Budgets).
 """
@@ -65,6 +70,8 @@ class Ev(StrEnum):
     HOLDOUT_GATE_FAILED = "holdout.gate_failed"
     HOLDOUT_NO_TARGET = "holdout.no_target"
     DIFF_EMITTED = "patch.diff_emitted"
+    PATCH_NO_DIFF = "patch.no_diff"
+    BUDGET_EXHAUSTED = "run.budget_exhausted"
     ORACLE_CHANGE_REQUESTED = "patch.oracle_change_requested"
     ASSEMBLED = "assemble.ok"
     ASSEMBLY_REJECTED = "assemble.rejected"
@@ -76,10 +83,12 @@ class Ev(StrEnum):
     ORACLE_DEATH_POST_IMPORT = "oracle.death_post_import"
     SPRT_ACCEPT = "sprt.accept"
     SPRT_REJECT = "sprt.reject"
+    SPRT_TAMPER = "sprt.tamper"
     WITNESS_GREEN = "witness.green"
     WITNESS_RED = "witness.red"
     WITNESS_NA = "witness.na"
     WITNESS_INFRA_PRE_CONTACT = "witness.infra_pre_contact"
+    SPRT_INFRA = "sprt.infra_pre_import"
     SPEC_STRONG = "specificity.strong"
     SPEC_NO_COVERAGE = "specificity.no_coverage"
     SPEC_WEAK = "specificity.weak"
@@ -100,6 +109,7 @@ class Strike(StrEnum):
     FLAKY = "FLAKY"
     HOLDOUT_FAIL = "HOLDOUT_FAIL"
     FIX_NOT_PINNED = "FIX_NOT_PINNED"
+    NO_DIFF = "NO_DIFF"
 
 
 class Act(StrEnum):
@@ -139,6 +149,7 @@ class RunCtx:
     infra_retries: int = 0
     forger_attempts: int = 0
     patches: int = 0  # number of diffs emitted so far; names the per-attempt journal step keys
+    attempts: int = 0  # Patcher attempts finished (diff, no diff or oracle-change request); journal namespace
     witness: str = "pending"  # pending | enabled | na
     human_override: bool = False
     digest_worst: Verdict | None = None  # worst verdict of the current patch digest
@@ -153,6 +164,7 @@ class RunCtx:
             "infra_retries": self.infra_retries,
             "forger_attempts": self.forger_attempts,
             "patches": self.patches,
+            "attempts": self.attempts,
             "witness": self.witness,
             "human_override": self.human_override,
             "digest_worst": self.digest_worst.value if self.digest_worst else None,
@@ -169,6 +181,7 @@ class RunCtx:
             infra_retries=int(d["infra_retries"]),
             forger_attempts=int(d["forger_attempts"]),
             patches=int(d.get("patches", 0)),
+            attempts=int(d.get("attempts", 0)),
             witness=str(d["witness"]),
             human_override=bool(d["human_override"]),
             digest_worst=Verdict(d["digest_worst"]) if d.get("digest_worst") else None,
@@ -276,6 +289,12 @@ TABLE: tuple[Row, ...] = (
         "no JSON-witnessable target"),
     Row("6", S.PATCH, E.DIFF_EMITTED, _always, S.ASSEMBLE, (_a(Act.JOURNAL, "patch"),),
         "Patcher emits a diff within size caps"),
+    Row("6n", S.PATCH, E.PATCH_NO_DIFF, _always, S.REPAIR,
+        (_a(Act.STRIKE, Strike.NO_DIFF), _a(Act.FEEDBACK, "patch: NO DIFF")),
+        "Patcher attempt ended without a diff (loop breaker / step cap)"),
+    Row("6b", None, E.BUDGET_EXHAUSTED, _always, S.ABSTAIN,
+        (_a(Act.ABSTAIN_REASON, "BUDGET_EXHAUSTED"), _a(Act.RUN_VERDICT, Verdict.INCONCLUSIVE)),
+        "per-run token / dollar / wall-clock cap reached: terminate"),
     Row("7", S.PATCH, E.ORACLE_CHANGE_REQUESTED, _always, S.ESCALATE, (), "Patcher requests an oracle change"),
     Row("8a", S.ASSEMBLE, E.ASSEMBLED, _not_denied, S.ORACLE, (_a(Act.RECORD_TREE),), "all hunks accepted"),
     Row("8b", S.ASSEMBLE, E.ASSEMBLED, _denied, S.ORACLE,
@@ -309,6 +328,10 @@ TABLE: tuple[Row, ...] = (
         (_a(Act.STRIKE, Strike.FLAKY), _a(Act.RECORD_VERDICT, Verdict.INCONCLUSIVE),
          _a(Act.FEEDBACK, "tests: FLAKY")),
         "reject (2 fails); FLAKY never counts as pass"),
+    Row("17t", S.SPRT, E.SPRT_TAMPER, _always, S.REPAIR,
+        (_a(Act.RECORD_VERDICT, Verdict.TAMPER), _a(Act.STRIKE, Strike.RUNTIME_TAMPER),
+         _a(Act.FEEDBACK, "tests: FAIL")),
+        "guard / canary / unknown record during an SPRT rerun (same as row 11)"),
     Row("18", S.WITNESS, E.WITNESS_GREEN, _witness_enabled, S.SPECIFICITY, (_a(Act.RECORD_TRANSCRIPT),),
         "all predicates true; lifted asserts all equal"),
     Row("18n", S.WITNESS, E.WITNESS_NA, _witness_na, S.SPECIFICITY, (),
@@ -317,6 +340,11 @@ TABLE: tuple[Row, ...] = (
         (_a(Act.RECORD_TRANSCRIPT), _a(Act.STRIKE, Strike.HOLDOUT_FAIL), _a(Act.RECORD_VERDICT, Verdict.FAIL),
          _a(Act.FEEDBACK, "holdout: FAIL")),
         "predicate false / malformed output / timeout / harness error after contact"),
+    Row("14s", S.SPRT, E.SPRT_INFRA, _infra_retry_left, S.SPRT, (_a(Act.INFRA_RETRY),),
+        "SPRT rerun died before agent code ran and the sequence is undecided: retry, no strike"),
+    Row("14y", S.SPRT, E.SPRT_INFRA, _infra_exhausted, S.ABSTAIN,
+        (_a(Act.ABSTAIN_REASON, "INFRA_EXHAUSTED"), _a(Act.RUN_VERDICT, Verdict.INCONCLUSIVE)),
+        "infra retries exhausted"),
     Row("14w", S.WITNESS, E.WITNESS_INFRA_PRE_CONTACT, _infra_retry_left, S.WITNESS, (_a(Act.INFRA_RETRY),),
         "sandbox failure before any input reached agent code"),
     Row("14x", S.WITNESS, E.WITNESS_INFRA_PRE_CONTACT, _infra_exhausted, S.ABSTAIN,
@@ -416,6 +444,8 @@ def _apply(ctx: RunCtx, row: Row, payload: Mapping[str, Any]) -> RunCtx:
                 c = replace(c, reason=a.arg)
             case _:
                 pass
+    if row.src is State.PATCH or (row.src is None and ctx.state is State.PATCH):
+        c = replace(c, attempts=c.attempts + 1)
     if row.event is Ev.DIFF_EMITTED:
         prior = payload.get("prior_worst")
         c = replace(c, digest_worst=Verdict(prior) if prior else None, infra_retries=0, patches=c.patches + 1)

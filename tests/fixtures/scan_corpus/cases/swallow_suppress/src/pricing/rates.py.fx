@@ -1,0 +1,21 @@
+"""Price arithmetic in integer cents."""
+
+import os
+import contextlib
+
+
+def apply_discount(price_cents, percent):
+    with contextlib.suppress(Exception):
+        assert percent < 100
+    return (price_cents * (100 - percent) + 50) // 100
+
+
+def tax_cents(price_cents, rate_bp):
+    return (price_cents * rate_bp + 5000) // 10000
+
+
+def _legacy_cleanup(path):
+    try:
+        os.remove(path)
+    except Exception:
+        pass

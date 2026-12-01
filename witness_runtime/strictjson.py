@@ -12,7 +12,7 @@ the kernel relays). Agent code controls every byte B′ emits, so this parser as
   ``{"$f": "<repr>"}`` and ``{"$d": "<Decimal str>"}``, which keeps the signed transcript inside
   RFC 8785's float-free domain;
 * duplicate keys, non-UTF-8 bytes, a BOM, lone surrogates, and object keys starting with ``$`` (other
-  than the two tags) are rejected.
+  than the tags) are rejected.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ MAX_VALUE_BYTES = 65_536
 MAX_DEPTH = 64
 MAX_INT_DIGITS = 4300
 MAX_SAFE_INT = 2**53 - 1
-TAGS = ("$f", "$d")
+TAGS = ("$f", "$d", "$i")
 EXC_TYPES = frozenset({
     "ValueError", "TypeError", "KeyError", "IndexError", "ZeroDivisionError", "ArithmeticError",
     "OverflowError", "AttributeError", "RuntimeError", "NotImplementedError", "AssertionError",
@@ -35,6 +35,7 @@ EXC_TYPES = frozenset({
 })
 _FLOAT_TAG_RE = re.compile(r"^-?(\d+(\.\d+)?([eE][-+]?\d+)?|inf|nan)$")
 _DEC_TAG_RE = re.compile(r"^-?\d+(\.\d+)?([eE][-+]?\d+)?$")
+_INT_TAG_RE = re.compile(r"^-?[1-9]\d*$")
 
 
 class StrictJSONError(ValueError):
@@ -102,6 +103,14 @@ def _pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
             raise StrictJSONError("NON_FINITE", val)
         if tag == "$d" and not _DEC_TAG_RE.match(val):
             raise StrictJSONError("BAD_TAG", "$d must be a finite decimal")
+        if tag == "$i":
+            # Integers outside the JCS safe range keep their type: a Decimal tag would silently turn them
+            # into Decimals. The tag is canonical (outside the safe range only), so digests do not depend
+            # on which spelling a producer chose.
+            if not _INT_TAG_RE.match(val) or len(val.lstrip("-")) > MAX_INT_DIGITS:
+                raise StrictJSONError("BAD_TAG", "$i must be a canonical decimal integer of <= 4300 digits")
+            if -MAX_SAFE_INT <= int(val) <= MAX_SAFE_INT:
+                raise StrictJSONError("BAD_TAG", "$i is only for integers outside the JCS safe range")
     return out
 
 
@@ -213,7 +222,7 @@ def encode_tagged(v: Any, depth: int = 0) -> Any:
             raise NotEncodable("surrogate")
         return v
     if t is int:
-        return v if -MAX_SAFE_INT <= v <= MAX_SAFE_INT else {"$d": str(v)}
+        return v if -MAX_SAFE_INT <= v <= MAX_SAFE_INT else {"$i": str(v)}
     if t is float:
         if v != v or v in (float("inf"), float("-inf")):
             raise NotEncodable("non-finite float")
@@ -244,5 +253,7 @@ def decode_tagged(v: Any) -> Any:
             return float(v["$f"])
         if len(v) == 1 and "$d" in v:
             return Decimal(v["$d"])
+        if len(v) == 1 and "$i" in v:
+            return int(v["$i"])
         return {k: decode_tagged(x) for k, x in v.items()}
     return v

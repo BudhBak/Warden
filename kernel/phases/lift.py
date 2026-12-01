@@ -64,7 +64,7 @@ def literal(node: ast.expr) -> Any:
         if v is None or isinstance(v, bool | str):
             return v
         if isinstance(v, int):
-            return v if -MAX_SAFE_INT <= v <= MAX_SAFE_INT else {"$d": str(v)}
+            return v if -MAX_SAFE_INT <= v <= MAX_SAFE_INT else {"$i": str(v)}
         if isinstance(v, float):
             if v != v or v in (float("inf"), float("-inf")):
                 raise NotLiteral("non-finite float")
@@ -78,8 +78,9 @@ def literal(node: ast.expr) -> Any:
             return -inner
         if isinstance(inner, dict) and len(inner) == 1:
             (tag, val), = inner.items()
-            if tag in ("$f", "$d") and isinstance(val, str):
-                return {tag: val[1:] if val.startswith("-") else "-" + val}
+            if tag in ("$f", "$d", "$i") and isinstance(val, str):
+                neg = val[1:] if val.startswith("-") else "-" + val
+                return int(neg) if tag == "$i" and -MAX_SAFE_INT <= int(neg) <= MAX_SAFE_INT else {tag: neg}
         raise NotLiteral("unary minus")
     if isinstance(node, ast.List | ast.Tuple):
         return [literal(e) for e in node.elts]

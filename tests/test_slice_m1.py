@@ -109,7 +109,7 @@ def make_kernel(owner: str) -> Kernel:
 
 
 def drive_until(conn: Conn, k: Kernel, run_id: UUID, stop: State, max_steps: int = 20) -> list[str]:
-    run = claim(conn, k.owner, [s.value for s in CLAIMABLE_STATES])
+    run = claim(conn, k.owner, [s.value for s in CLAIMABLE_STATES], lease_seconds=1800)  # no heartbeat thread
     assert run is not None and run.run_id == run_id
     seen = [run.state]
     for _ in range(max_steps):

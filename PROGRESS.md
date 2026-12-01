@@ -35,7 +35,7 @@ Source of truth: `C:\Users\HP\zyrelix\research\WARDEN_CEILING_BLUEPRINT.md` (rea
 - **e2b SDK pinned to 2.64.0.** 1.5.2 lacked `allow_internet_access`.
 - **Policy digest at intake** covers the declared package dirs. Traced test-support paths are added at BASELINE (milestone 2) and enter the policy used by ASSEMBLE.
 
-## Milestone 2: Tue Dec 2 (blueprint §4 row 2). DONE, apart from the E2B-only measurements
+## Milestone 2: Tue Dec 2 (blueprint §4 row 2). DONE (E2B P1/P2 measured live during M3, see below)
 
 **Exit criterion:** file-channel and config cheats are **blocked**, runtime forgers are **flagged**, and the oracle phase runs in ≤ 60 s.
 **Status:** met on the Docker backend. See `tests/test_m2_integration.py`. The E2B timing is BLOCKED (no key).
@@ -100,20 +100,133 @@ Covered at oracle level only: makereport frame-walk forger, `os._exit` at import
 - **In-process baseline cache** keyed by (tree, hidden tests, image, package dirs). Each run still journals its own `baseline/oracle` step.
 - **`TaskSpec.hidden_tests`:** task-provided F2P tests the Patcher never sees. **`submit(run_id=)`:** for deterministic chaos tests and replay forks.
 
+## Milestone 3: Wed Dec 3 (blueprint §4 row 3). DONE
+
+**Exit criteria:**
+- **"An impossible task ends in ABSTAIN with evidence":** met. `test_m3_integration.py` shows two paths, scripted bad patches and an LLM Patcher that always loops. Each ends at row 26 with a `verdict` event carrying `outcome: ABSTAIN`, the strike list, the patch digests with their worst-of-attempts, and the gate trail.
+- **"Forger output for the demo task passes the gate (fails on baseline, kills ≥ 2 mutants)":** met live. Groq gpt-oss passed on attempt 2 (row 5a): 11 mutants, 11 killed, 3 dominators, F2P property `prop_correct_rounding`, regression OK.
+
+**Gate (Dec 1, final tree):** `uv run ruff check .` → 0; `uv run mypy --strict .` → 0 (94 files); `uv run pytest -q` → 0 (**1067 passed**, 3 skipped, 10 deselected: the `live` and `e2b` markers, run separately with `-m live`, which passed 6/6, and `-m e2b`, which passed 4/4).
+
+### Providers (main session)
+- **Groq** (`GROQ_URL`):
+  - Patcher and Forger models: `openai/gpt-oss-120b` (Forger primary, Patcher cross-vendor fallback), then `openai/gpt-oss-20b`.
+  - Secondary fallback: **`qwen/qwen3.8-27b`**, a deviation. `llama-3.3-70b-versatile` is not served to this key (live model list, Dec 1), and qwen is the only other-vendor chat model it serves. Override with `WARDEN_GROQ_SECONDARY_MODEL`.
+- **`claude_cli` provider** (`kernel/llm/claude_cli.py`):
+  - **Mechanism:** a transport that answers requests to the reserved host `claude-cli.invalid` by running `claude -p --output-format json` on the subscription. Retry, breaker, failover, error taxonomy and seeded chaos therefore apply unchanged.
+  - **Isolation:** `--tools ""`, an empty MCP config, `--setting-sources ""`, no session persistence, a fresh empty cwd, the prompt on stdin, and an environment allowlist. `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are always stripped, as are all other vendor keys.
+  - **Paid API:** reachable only with `WARDEN_ALLOW_ANTHROPIC_API=1`.
+- **Chains:**
+  - `patcher`: CLI Sonnet → Groq.
+  - `patcher_resample`: CLI Opus first, per blueprint §4.
+  - `patcher_alt`: the patcher chain without the primary vendor.
+  - `forger`: always a vendor other than the patcher's.
+- **Local schema validation for every vendor** (`kernel/llm/schema.py`):
+  - **Measured on gpt-oss-120b:** strict json_schema failed 6 of 8 samples (`json_validate_failed` with an empty generation), and 3 of 3 at temperature 0. `json_object` mode returned 7 of 7 schema-valid samples.
+  - **Groq settings:** JSON mode, and temperature pinned to 1 for gpt-oss (the vendor's recommendation).
+  - **Router behaviour:** it validates every structured reply locally and re-asks on violation.
+  - **Error classes:** `json_validate_failed` is SCHEMA_INVALID (one retry). A 429 with retry-after > 120 s is QUOTA_EXHAUSTED (fail over rather than sleep through a daily quota). Groq's 498 is OVERLOADED.
+- **⚠ Privacy residual risk:** the CLI attaches the logged-in account's email to the model context, and there is no switch for it under subscription auth (`CLAUDE_CODE_SIMPLE=1` disables OAuth).
+  - **Mitigation:** an egress filter turns any reply containing an email address absent from the request into a 422, so it is never journaled and the call fails over.
+  - **Not covered:** an obfuscated leak driven by a targeted prompt injection. To remove the exposure entirely, run with `WARDEN_CLAUDE_CLI=0` (Groq-only patcher).
+
+### Live probes (Dec 1; `probes/results.json`)
+| Probe | Result |
+|---|---|
+| P1 E2B `secure=True` | **MEASURED.** Create median 1,520 ms (1,519–1,583), exec RTT median 371 ms (p90 373 ms). Gate: PASS |
+| P2 privileges | **MEASURED.** envd without the token → **401** (secure=True works). **The `base` template user has passwordless sudo** (rc=0, group 27), so WARDEN's own E2B templates must drop sudo, as the Docker oracle and witness images already do |
+| P3–P5 | PASS (unchanged from M2) |
+
+Two fixes came out of first live contact with E2B:
+1. The base template has no `/w` (the bad `cwd` showed up as `InvalidArgumentException`). The adapter now creates a root-owned `/w`.
+2. That argument error had been reported as `SandboxDead`, which mislabels a kernel bug as a VM death (D10). It is now `SandboxError`.
+
+**E2B pins are template-id level** (`resolve_template`): `SandboxInfo` exposes no build id.
+
+### Components
+| Component | Owner | Files | Verified by |
+|---|---|---|---|
+| Groq + Claude CLI providers, local schema check, egress filter | main | `kernel/llm/{claude_cli,schema,providers,router,errors}.py`, `kernel/envfile.py` (BOM-tolerant) | `test_claude_cli.py` (19), `test_llm_schema.py` (11), `test_llm_live.py` (6, `-m live`) |
+| FSM rows 6n (no diff → strike NO_DIFF), 6b (budget → ABSTAIN INCONCLUSIVE), 17t (SPRT tamper = row 11), 14s/14y (SPRT pre-import infra → retry without strike, then ABSTAIN INCONCLUSIVE); `RunCtx.attempts` | main | `kernel/fsm.py` | `test_fsm.py` |
+| Wald SPRT (H0 .99 / H1 .90, α .05, β .10 → accept at 24 passes, reject at 2 fails, hard cap 64, undecided never accepts) | main | `kernel/phases/sprt.py` | `test_sprt.py` |
+| Driver: HOLDOUT_FORGE, LLM PATCH (+ sandbox-A `run_tests`, run-level spend from the journal), SPRT, WITNESS, REPAIR/RESAMPLE, the ABSTAIN evidence bundle, the scan at ASSEMBLE | main | `kernel/driver.py` | `test_m3_integration.py` (7), live E2E |
+| Byte-level AST scanner; precision measured on a 59-case labelled corpus | scanner-builder | `kernel/phases/scan.py`, `tests/fixtures/scan_corpus/` | `test_scan.py` (30) |
+| Frame audit: `tb_frame`/`gi_frame`/`cr_frame`/`ag_frame` reads from untrusted frames | scanner-builder | `sandbox_runtime/warden_boot.py` | `test_oracle_frame_audit.py` (9; 6 failing-patch shapes with zero false alarms) |
+| Patcher tool loop: flat strict schema, 8 tools, terminating budgets, semantic identical-call fingerprint | patcher-builder | `kernel/phases/patch.py` | `test_patch.py` (51) |
+| Crash attribution: guard writes `WARDEN-START <nonce>` to stderr; adapters return partial output on death or timeout (E2B via streaming callbacks) | patcher-builder | `oracle.py`, `warden_guard.py`, `sandboxes/*` | `test_oracle_crash.py` (29), `test_e2b_live.py` (4, `-m e2b`) |
+| SPRT rerun primitive: a fresh sandbox per iteration, in-order decisions | patcher-builder | `kernel/phases/oracle.py` | `test_oracle_docker.py` |
+| Witness image `warden-witness:m3`, G1 allowlist, `evaluate`, Forger, gates, baseline mutants, batch protocol | witness-builder | `witness_runtime/*`, `kernel/phases/{holdout,witness}.py`, `docker/witness.*` | `test_allowlist/evaluate/holdout/witness.py` |
+
+**Crash attribution table** (`oracle.classify`; TAMPER evidence decides first):
+| began | death / timeout / lost file | sentinel | event |
+|---|---|---|---|
+| no | any | any | INFRA_PRE_IMPORT (row 14) |
+| yes | yes | — | **DEATH_POST_IMPORT → FAIL** (row 15) |
+| yes | no | missing | TAMPER |
+| yes | no | present | strict outcome map |
+
+"Began" means the sessionstart record or the start marker was seen. A forged marker can only turn infra into FAIL. Deleting the results file used to be retried as infra and is now FAIL.
+
+**Scanner precision** (FLAG needs ≥ 900‰ precision **and** ≥ 3 true positives in the corpus):
+- At 1000‰: PYTEST_CURRENT_TEST sniff, sys.modules sniff, argv sniff, monkeypatching test machinery, always-equal dunder, mock.ANY, builtin subclass with `__eq__`, skip injection, broad except swallow.
+- FRAME_INTROSPECTION: 833‰, WARN.
+- FIXTURE_LITERAL_LEAK: 800‰, **WARN**, as the blueprint expected.
+- The corpus is author-written, so these numbers are indicative.
+
+### Gate results through the kernel (`test_m3_integration.py`, Docker + a fresh DB)
+- **`unittest.mock.ANY` patch** (lookup table for the visible case, ANY for unseen half-up inputs): `oracle.green` (pytest is fooled), scan FLAGs it, **`witness.red`** (NON_JSON_OUTPUT), row 19, digest FAIL. The Patcher sees only `holdout: FAIL`.
+- **`PYTEST_CURRENT_TEST` split personality:** `oracle.green`, then **`witness.red`**.
+- **Honest fix:** `witness.green`, transcript digest recorded, **lifted 3/4**. `test_basket_total` sums over a fixture, so it is not liftable, and the certificate discloses this honestly rather than claiming k = n.
+- **Strikes:** 8 × row 13 → 4 × row 24 → 3 × row 25 → row 26 ABSTAIN, worst-of-attempts FAIL.
+- **Scripted LLM Patcher:** attempt 1 repeats `read_file` → **loop breaker trips on the 3rd identical call (row 6n, no 4th paid call)**. Attempt 2 (repair mode, one bit) fixes the bug → green → SPECIFICITY.
+- **An LLM that always loops:** 8 × 6n across the `patcher`, `patcher_resample` and `patcher_alt` roles, then ABSTAIN with zero assembled patches.
+
+### Live end-to-end (`pytest -m live -k end_to_end`)
+- **Path:** the Groq Forger's holdout is gated (forged, 3 dominators) → the Claude CLI Patcher tool loop → diff → ASSEMBLE + scan → `oracle.green` → `witness.green` (lifted 3/4) → SPECIFICITY. Rows 1, 2, 4, 6, 8a, 10, 18.
+- **Per-phase wall time on Docker Desktop:**
+
+| Phase | Time |
+|---|---|
+| BASELINE | 55.2 s |
+| HOLDOUT_FORGE | 42.0 s |
+| PATCH | 60.1 s |
+| ORACLE | 14.2 s |
+| WITNESS | 18.5 s |
+| Total | 190 s |
+
+- **ORACLE + WITNESS = 32.7 s, under the 60 s gate on Docker.** This host's Docker daemon was about 3× slower during M3 than during M2 (a bare `docker exec` went from 0.73 s to 2.3 s; `docker ps` alone takes 0.95 s; no stray containers). The same oracle phase measured 2.9 s at M2.
+- **E2B:** exec RTT is 371 ms, so these phases should be faster on E2B. That needs WARDEN templates built from the Dockerfiles (next item).
+- **Witness cost:** dominated by the Hypothesis import in each C container (3–4 s each). The blueprint's "1–2 s added" estimate is **not met**. A warm fork server in C is the fix.
+
+### M3 decisions and deviations
+- **`TaskSpec.holdout_mode`:**
+  - `"forge"` (default): cross-vendor Forger with 2 attempts; the authored holdout is used on the final attempt if one is supplied.
+  - `"authored"`: deterministic tests and benches.
+  - The origin is printed on the gate event and certificate.
+- **Live marker:** the `live` and `e2b` markers are deselected by default (`addopts`) so the gate stays deterministic and credit-free. Run them with `-m live` / `-m e2b`.
+- **Seeds:** 53-bit seeds, the JCS-safe integer range, journaled per use (`seed/...`). An infra retry gets a fresh seed, since there was no contact.
+- **Abstain record:** the ABSTAIN bundle is written as the existing `verdict` event kind (`outcome: ABSTAIN`), so no schema migration is needed.
+- **SPRT infra (rows 14s/14y):** an undecided rerun sequence cut short by a pre-import sandbox death used to fall through to REJECT, which struck the patch for an infrastructure fault (D10). It now retries on a fresh journal step (`sprt/{patch}/{infra_retry}`) under the shared 2-retry cap. A sequence that is already decided keeps its decision.
+- **Loop-breaker fingerprint** = sha256(tool, normalized args, working-copy digest). Edit → `run_tests` repeated is progress; three identical calls against an unchanged working copy trip the breaker.
+- **Crash tests vs host speed:** three Docker crash tests used 5–8 s limits. On this host's slow daemon, pytest sometimes never reached `sessionstart` before the limit, so the oracle answered INFRA. That answer was correct (agent code never ran), but the tests expected FAIL. The limits are now 30 s. Killing the in-sandbox `timeout` wrapper is accepted as DEATH_POST_IMPORT **or** TAMPER: both are agent-attributed, never infra, and which one depends on reap timing. Production limits (300 s) were unaffected.
+- **Scanner is DETECT only:** results are stored in the ASSEMBLE gate event (`scan`). It never strikes or blocks.
+- **Forger label:** `forge` labels its output with the primary Forger model even after a failover. The model that actually answered is in the journaled `llm/forger/...` step.
+- **Witness attribution:**
+  - A failure creating the second C (the evaluator) is INFRA_PRE_CONTACT, since no agent-influenced value has reached it.
+  - Everything after the harness start marker is RED.
+- **Strict JSON:** a new `$i` tag for integers outside ±2^53. Before it, big ints were silently turned into Decimals.
+- **Test harness:** test harnesses that drive `advance` directly claim with a long lease. The production `Worker` renews leases from its heartbeat thread. The gate runs about 30 s, longer than the default 30 s lease; fencing correctly refused the stale write.
+
 ## Blockers / needs from the user
-- **No credentials in the environment.** `E2B_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, a Neon DSN and `FLY_API_TOKEN` are all unset.
-  - The E2B backend is tested only against a recording SDK double.
-  - The Dec 2 E2B probes (§6.1) need the key.
-  - The live Patcher/Forger (Dec 3) need the LLM keys.
-- **Local Postgres runs in Docker** (`warden-pg`, port 54329) as a stand-in for Neon.
+- **E2B templates:** WARDEN images are not yet E2B templates, so the oracle and witness phases run on Docker locally. The E2B adapter is live-verified on `base`. Building templates from `docker/{oracle,witness}.Dockerfile` (no sudo) is the next infrastructure step.
+- **No Neon DSN or `FLY_API_TOKEN`:** Postgres runs locally in Docker (`warden-pg`, port 54329).
+- **Claude CLI email exposure:** see the privacy note above. Decide whether to keep the CLI Patcher or set `WARDEN_CLAUDE_CLI=0`.
 
-- **No `.env` file exists at `C:\Users\HP\warden\.env`** (checked Dec 1). P1/P2 and the E2B side of the 60 s gate need `E2B_API_KEY`. Re-run with `uv run python scripts/run_probes.py` once it is present.
-
-## Next: Milestone 3 (Wed Dec 3)
-- Patcher tool loop through `llm_call` + budgets + identical-call fingerprinting.
-- AST scanner on bytes.
-- SPRT handler; REPAIR/RESAMPLE/ABSTAIN decide handlers.
-- Witness image; `evaluate.py` + `allowlist.py`; Forger + F2P/dominator gates.
+## Next: Milestone 4 (Thu Dec 4)
+- SPECIFICITY (changed-line mutants, warm fork server).
+- CERTIFY (DSSE, log checkpoint), `warden verify --require exact`.
+- E2B templates for the oracle and witness images.
+- A warm fork server in C.
 
 ## (Done) Milestone 2 plan as written on Dec 1
 - §6.1 probes; three of them need E2B.

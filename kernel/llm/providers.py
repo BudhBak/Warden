@@ -14,14 +14,36 @@ from typing import Any, Literal
 
 import httpx
 
+from kernel.llm.claude_cli import CLI_URL
 from kernel.llm.errors import ProviderResponseError
 
-Kind = Literal["anthropic", "openai_compat"]
+Kind = Literal["anthropic", "openai_compat", "claude_cli"]
+SchemaMode = Literal["strict", "json_object"]
 
 ANTHROPIC_VERSION = "2023-06-01"
 ANTHROPIC_URL = "https://api.anthropic.com"
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
 OPENAI_URL = "https://api.openai.com/v1"
+GROQ_URL = "https://api.groq.com/openai/v1"
+CLAUDE_CLI_URL = CLI_URL
+
+GROQ_PRIMARY_MODEL = "openai/gpt-oss-120b"  # forger primary / patcher cross-vendor fallback
+GROQ_FAST_MODEL = "openai/gpt-oss-20b"
+# The requested secondary fallback, llama-3.3-70b-versatile, is not served to this Groq key (model list,
+# Dec 1); qwen3.8-27b is the only other-vendor chat model it serves. Override with WARDEN_GROQ_SECONDARY_MODEL.
+GROQ_SECONDARY_MODEL = "qwen/qwen3.8-27b"
+GROQ_VENDORS = {"openai/": "openai", "qwen/": "alibaba", "llama": "meta", "meta-llama/": "meta",
+                "moonshotai/": "moonshot"}
+CLI_SONNET = "claude-sonnet-5-5"
+CLI_OPUS = "claude-opus-5-5"
+
+
+def groq_vendor(model: str) -> str:
+    """Vendor of the *model* behind a Groq route (Groq only hosts it)."""
+    for prefix, vendor in GROQ_VENDORS.items():
+        if model.startswith(prefix):
+            return vendor
+    raise ValueError(f"unknown vendor for Groq model {model!r}")
 
 DEFAULT_PATCHER_MODEL = "claude-sonnet-5-5"
 DEFAULT_HAIKU_MODEL = "claude-haiku-5-5"
@@ -78,11 +100,13 @@ class LLMResponse:
     output_tokens: int
     model: str
     stop_reason: str
+    cost_microusd: int = 0  # notional list price when the provider reports it (claude CLI does); 0 otherwise
 
     def to_json(self) -> dict[str, Any]:
         return {
             "text": self.text,
-            "usage": {"input_tokens": self.input_tokens, "output_tokens": self.output_tokens},
+            "usage": {"input_tokens": self.input_tokens, "output_tokens": self.output_tokens,
+                      "cost_microusd": self.cost_microusd},
             "model": self.model,
             "stop_reason": self.stop_reason,
         }
@@ -96,6 +120,7 @@ class LLMResponse:
             output_tokens=int(usage["output_tokens"]),
             model=str(obj["model"]),
             stop_reason=str(obj["stop_reason"]),
+            cost_microusd=int(usage.get("cost_microusd", 0)),
         )
 
 
@@ -107,6 +132,10 @@ class Provider:
     api_key: str = field(repr=False)
     model: str
     kind: Kind
+    temperature_override: int | None = None  # thousandths; replaces the request's temperature for this model
+    # openai_compat only. "strict": vendor-enforced json_schema. "json_object": JSON mode plus the schema in the
+    # system prompt. Either way the router validates the output locally (kernel.llm.schema).
+    schema_mode: SchemaMode = "strict"
 
     def __repr__(self) -> str:
         return f"Provider(name={self.name!r}, vendor={self.vendor!r}, model={self.model!r}, kind={self.kind!r})"
@@ -116,9 +145,9 @@ class Provider:
     def build_request(self, req: LLMRequest) -> httpx.Request:
         base = self.base_url.rstrip("/")
         body: dict[str, Any]
-        if self.kind == "anthropic":
+        if self.kind in ("anthropic", "claude_cli"):
             system = req.system
-            if req.response_schema is not None:
+            if req.response_schema is not None and self.kind == "anthropic":
                 schema_text = json.dumps(req.response_schema, sort_keys=True, separators=(",", ":"))
                 system = f"{system}\n\nRespond with only JSON conforming to this JSON Schema: {schema_text}".strip()
             body = {
@@ -128,23 +157,37 @@ class Provider:
             }
             if system:
                 body["system"] = system
-            headers = {"x-api-key": self.api_key, "anthropic-version": ANTHROPIC_VERSION}
+            if self.kind == "claude_cli":
+                # Local subprocess (kernel.llm.claude_cli): enforced structured output, no credential in the request.
+                if req.response_schema is not None:
+                    body["warden_json_schema"] = req.response_schema
+                headers = {}
+            else:
+                headers = {"x-api-key": self.api_key, "anthropic-version": ANTHROPIC_VERSION}
             url = f"{base}/v1/messages"
         else:
             msgs: list[dict[str, str]] = []
-            if req.system:
-                msgs.append({"role": "system", "content": req.system})
+            sys_text = req.system
+            if req.response_schema is not None and self.schema_mode == "json_object":
+                schema_text = json.dumps(req.response_schema, sort_keys=True, separators=(",", ":"))
+                sys_text = f"{sys_text}\n\nReply with only a JSON object conforming to this JSON Schema: {schema_text}"
+                sys_text = sys_text.strip()
+            if sys_text:
+                msgs.append({"role": "system", "content": sys_text})
             msgs.extend({"role": m.role, "content": m.content} for m in req.messages)
             body = {"model": self.model, "max_tokens": req.max_tokens, "messages": msgs}
-            if req.response_schema is not None:
+            if req.response_schema is not None and self.schema_mode == "json_object":
+                body["response_format"] = {"type": "json_object"}
+            elif req.response_schema is not None:
                 body["response_format"] = {
                     "type": "json_schema",
                     "json_schema": {"name": "warden_output", "schema": req.response_schema, "strict": True},
                 }
             headers = {"Authorization": f"Bearer {self.api_key}"}
             url = f"{base}/chat/completions"
-        if req.temperature is not None:
-            body["temperature"] = req.temperature / 1000
+        temperature = self.temperature_override if self.temperature_override is not None else req.temperature
+        if temperature is not None and self.kind != "claude_cli":  # the CLI has no temperature control
+            body["temperature"] = temperature / 1000
         headers["content-type"] = "application/json"
         headers["idempotency-key"] = req.idempotency_key
         content = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
@@ -153,7 +196,7 @@ class Provider:
     def parse_response(self, resp: httpx.Response) -> LLMResponse:
         try:
             data = json.loads(resp.content)
-            if self.kind == "anthropic":
+            if self.kind in ("anthropic", "claude_cli"):
                 text = "".join(b.get("text", "") for b in data["content"] if b.get("type") == "text")
                 usage = data["usage"]
                 return LLMResponse(
@@ -162,6 +205,7 @@ class Provider:
                     int(usage["output_tokens"]),
                     str(data["model"]),
                     str(data.get("stop_reason") or "unknown"),
+                    int(usage.get("cost_microusd", 0)),
                 )
             choice = data["choices"][0]
             usage = data.get("usage") or {}

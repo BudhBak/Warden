@@ -132,7 +132,7 @@ def task() -> TaskSpec:
 
 
 def advance_until(conn: Conn, k: Kernel, run_id: UUID, stop: State) -> None:
-    run = claim(conn, k.owner, [s.value for s in CLAIMABLE_STATES])
+    run = claim(conn, k.owner, [s.value for s in CLAIMABLE_STATES], lease_seconds=1800)  # no heartbeat thread
     assert run is not None and run.run_id == run_id
     for _ in range(30):
         run = get_run(conn, run_id)

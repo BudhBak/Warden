@@ -47,6 +47,9 @@ _SPEND_MARKERS = (
     "insufficient funds",
     "insufficient_quota",
 )
+# A 429 asking to wait longer than this is a quota window (e.g. Groq tokens-per-day), not a transient rate
+# limit: honouring it would park the run for hours, so it is classified QUOTA_EXHAUSTED and fails over.
+MAX_RETRY_AFTER_S = 120.0
 _CONNECT_EXC = (
     httpx.ConnectError,
     httpx.ConnectTimeout,
@@ -100,14 +103,33 @@ def _json_error_status(body: bytes) -> int | None:
     return code if isinstance(code, int) and 400 <= code < 600 else 500
 
 
+def _json_error_code(body: bytes) -> str | None:
+    try:
+        obj = json.loads(body)
+    except ValueError:
+        return None
+    err = obj.get("error") if isinstance(obj, dict) else None
+    code = err.get("code") if isinstance(err, dict) else None
+    return code if isinstance(code, str) else None
+
+
+# Vendor codes meaning "the model's output failed the enforced response schema": a property of the sampled
+# output, not of the request, so it is SCHEMA_INVALID (one retry on the same provider, then failover).
+_SCHEMA_CODES = frozenset({"json_validate_failed"})
+
+
 def _from_status(status: int, headers: httpx.Headers, body: bytes, ra: float | None) -> ErrorClass:
     if status in (401, 403):
         return ErrorClass.AUTH
+    if status == 400 and _json_error_code(body) in _SCHEMA_CODES:
+        return ErrorClass.SCHEMA_INVALID
     terminal = headers.get("x-should-retry", "").strip().lower() == "false"
     if status in (402, 429):
-        if status == 402 or terminal or ra is None or _is_spend_cap(body):
+        if status == 402 or terminal or ra is None or _is_spend_cap(body) or ra > MAX_RETRY_AFTER_S:
             return ErrorClass.QUOTA_EXHAUSTED
         return ErrorClass.RATE_LIMITED
+    if status == 498:  # Groq: flex-tier capacity exceeded (non-standard code)
+        return ErrorClass.OVERLOADED
     if terminal:
         return ErrorClass.BAD_REQUEST
     if status >= 500 or status in (408, 409):

@@ -12,13 +12,16 @@ same S gives a byte-identical batch across processes and that different S give d
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
 from typing import Any
 
 from hypothesis import HealthCheck, Phase, given, settings
 from hypothesis import seed as hseed
 from hypothesis.strategies import SearchStrategy
 
-from witness_runtime.strictjson import encode_tagged
+from witness_runtime.evaluate import HoldoutInvalid, load_holdout
+from witness_runtime.strictjson import dumps, encode_tagged
 
 MAX_INPUTS = 1000
 
@@ -52,3 +55,38 @@ def generate(strategy: SearchStrategy[dict[str, Any]], seed_value: int, n: int) 
 
     _dry()
     return collected
+
+
+EXIT_INVALID_HOLDOUT = 2
+EXIT_BAD_INPUT = 3
+
+
+def main(argv: list[str]) -> int:
+    """``python -m witness_runtime.gen_inputs <holdout.py> <seed> <n>`` prints the tagged inputs JSON.
+
+    The holdout is re-checked by G1 and executed in the restricted namespace (evaluate.load_holdout); only its
+    ``inputs`` strategy is used. The output is canonical JSON, so the same seed gives identical bytes in every
+    process.
+    """
+    if len(argv) != 4:
+        sys.stderr.write("usage: gen_inputs <holdout.py> <seed> <n>\n")
+        return EXIT_BAD_INPUT
+    try:
+        ns = load_holdout(Path(argv[1]).read_bytes())
+        batch = generate(ns["inputs"], int(argv[2]), int(argv[3]))
+    except HoldoutInvalid as exc:
+        sys.stdout.write(dumps({"error": "HOLDOUT_INVALID", "violations": exc.violations[:20]}).decode() + "\n")
+        return EXIT_INVALID_HOLDOUT
+    except Exception as exc:  # hypothesis errors (InvalidArgument, Unsatisfiable...) and NotEncodable
+        sys.stdout.write(dumps({"error": "BAD_INPUTS", "detail": str(exc)[:200]}).decode() + "\n")
+        return EXIT_BAD_INPUT
+    if not batch or not all(isinstance(x, dict) for x in batch):
+        detail = "inputs must be a non-empty batch of dicts"
+        sys.stdout.write(dumps({"error": "BAD_INPUTS", "detail": detail}).decode() + "\n")
+        return EXIT_BAD_INPUT
+    sys.stdout.write(dumps(batch).decode() + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

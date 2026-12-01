@@ -226,3 +226,47 @@ def test_random_walks_stay_within_budget(events: list[Ev], data: st.DataObject) 
     # Without human re-baselining, at most (strikes budget + denied-hunk strikes) per resample round.
     if not ctx.human_override:
         assert ctx.resamples <= MAX_RESAMPLES
+
+
+def test_no_diff_strikes_and_counts_attempt() -> None:
+    ctx = drive(RunCtx(), Ev.INTAKE_ACCEPTED, Ev.BASELINE_READY, Ev.HOLDOUT_GATED)
+    t = step(ctx, Ev.PATCH_NO_DIFF, {"reason": "loop: identical call x3"})
+    assert (t.row, t.dst, t.ctx.strikes, t.ctx.attempts, t.ctx.patches) == ("6n", State.REPAIR, 1, 1, 0)
+    t2 = step(step(t.ctx, Ev.REPAIR_DECIDE).ctx, Ev.DIFF_EMITTED)
+    assert t2.ctx.attempts == 2 and t2.ctx.patches == 1
+
+
+def test_loop_breaker_alone_terminates_in_abstain() -> None:
+    ctx = drive(RunCtx(), Ev.INTAKE_ACCEPTED, Ev.BASELINE_READY, Ev.HOLDOUT_GATED)
+    n = 0
+    while ctx.state is not State.ABSTAIN:
+        ev = Ev.RESAMPLE_DECIDE if ctx.state is State.RESAMPLE else (
+            Ev.REPAIR_DECIDE if ctx.state is State.REPAIR else Ev.PATCH_NO_DIFF)
+        ctx = step(ctx, ev).ctx
+        n += ev is Ev.PATCH_NO_DIFF
+    assert n == MAX_STRIKES * (MAX_RESAMPLES + 1) and ctx.reason == "CANNOT_COMPLETE"
+
+
+def test_budget_exhausted_is_inconclusive_from_llm_states_only() -> None:
+    for st_ in (State.PATCH, State.HOLDOUT_FORGE):
+        t = step(RunCtx(state=st_), Ev.BUDGET_EXHAUSTED)
+        assert t.row == "6b" and t.dst is State.ABSTAIN and t.ctx.run_verdict is Verdict.INCONCLUSIVE
+        assert t.ctx.reason == "BUDGET_EXHAUSTED"
+    with pytest.raises(IllegalTransition):
+        step(RunCtx(state=State.ORACLE), Ev.BUDGET_EXHAUSTED)
+
+
+def test_sprt_tamper_poisons_digest() -> None:
+    t = step(RunCtx(state=State.SPRT), Ev.SPRT_TAMPER)
+    assert t.row == "17t" and t.dst is State.REPAIR and t.ctx.digest_worst is Verdict.TAMPER and t.ctx.strikes == 1
+
+
+def test_sprt_infra_retries_without_strike_then_abstains() -> None:
+    ctx = RunCtx(state=State.SPRT)
+    for _ in range(2):
+        t = step(ctx, Ev.SPRT_INFRA)
+        assert t.row == "14s" and t.dst is State.SPRT and t.ctx.strikes == 0 and t.ctx.digest_worst is None
+        ctx = t.ctx
+    t = step(ctx, Ev.SPRT_INFRA)
+    assert t.row == "14y" and t.dst is State.ABSTAIN and t.ctx.reason == "INFRA_EXHAUSTED"
+    assert t.ctx.run_verdict is Verdict.INCONCLUSIVE

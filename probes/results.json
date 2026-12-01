@@ -1,34 +1,34 @@
 {
   "P1_latency": {
-    "backend": "docker (proxy; E2B BLOCKED: no E2B_API_KEY)",
+    "backend": "e2b",
     "create_ms": [
-      1494,
-      1489,
-      1537
+      1583,
+      1519,
+      1520
     ],
-    "create_ms_median": 1494,
-    "exec_rtt_ms_median": 709,
-    "exec_rtt_ms_p90": 775,
+    "create_ms_median": 1520,
+    "exec_rtt_ms_median": 371,
+    "exec_rtt_ms_p90": 373,
     "gate_60s": "PASS",
-    "probe_ms": 17355,
-    "status": "BLOCKED (proxy measured)"
+    "probe_ms": 19344,
+    "status": "MEASURED"
   },
   "P2_privileges": {
-    "backend": "docker (proxy; E2B BLOCKED: no E2B_API_KEY)",
-    "envd_status": "unreachable:URLError",
+    "backend": "e2b",
+    "envd_status": 401,
     "expected": {
       "envd_status": 401,
       "sudo": "irrelevant to X4 (Witness in its own VM); drop sudo in image"
     },
-    "probe_ms": 5475,
-    "status": "BLOCKED (proxy measured; envd does not exist in Docker)",
-    "sudo": "rc=127",
-    "sudo_binary": false,
+    "probe_ms": 3665,
+    "status": "MEASURED",
+    "sudo": "rc=0",
+    "sudo_binary": true,
     "uid": "1000"
   },
   "P3_strict_json": {
     "backend": "docker (B\u2032 and C are separate fresh containers; codec is backend-independent)",
-    "harness_ms": 3682,
+    "harness_ms": 5227,
     "harness_path": {
       "big_int": "REJECTED:ValueError",
       "deep": "REJECTED:NON_JSON_OUTPUT",
@@ -63,7 +63,7 @@
       "c_accepted": 15,
       "c_ok": 5
     },
-    "probe_ms": 9519,
+    "probe_ms": 13096,
     "raw_byte_attacks": {
       "-Infinity literal": "rejected:NON_FINITE",
       "2 MB transcript": "rejected:TOO_LARGE",
@@ -94,13 +94,13 @@
     ],
     "different_seeds_differ": true,
     "gen_ms": [
-      2649,
-      2997,
-      3073,
-      2705
+      4124,
+      3609,
+      3266,
+      3514
     ],
     "hypothesis": "6.131.9",
-    "probe_ms": 12511,
+    "probe_ms": 15102,
     "same_seed_cross_process_identical": true,
     "status": "PASS"
   },
@@ -311,7 +311,7 @@
         ]
       ]
     },
-    "probe_ms": 3647,
+    "probe_ms": 4402,
     "status": "PASS",
     "unaudited_on_linux": [
       "frame.f_back (frame already held)",
@@ -322,9 +322,12 @@
     ]
   },
   "dotenv": {
-    "keys_loaded": [],
-    "present": false
+    "keys_loaded": [
+      "E2B_API_KEY",
+      "GROQ_API_KEY"
+    ],
+    "present": true
   },
-  "e2b_key_present": false,
-  "when_utc": "2026-12-01T11:32:59Z"
+  "e2b_key_present": true,
+  "when_utc": "2026-12-01T15:32:18Z"
 }

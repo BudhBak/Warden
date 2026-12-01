@@ -42,6 +42,7 @@ _POLICY: dict[str, str] = {
     "exec": "caller",
     "compile": "caller",
     "sys._getframe": "caller",
+    "object.__getattr__": "caller",
     "sys._current_frames": "caller",
     "sys.settrace": "caller",
     "sys.setprofile": "caller",
@@ -64,6 +65,11 @@ _PREFIX_POLICY: tuple[tuple[str, str], ...] = (
     ("os.exec", "stack"),
     ("os.spawn", "stack"),
 )
+# Restricted frame-yielding members. CPython 3.12 raises ``object.__getattr__`` (obj, name) when one of these is
+# read; ``f_back`` and ``f_globals`` on an already-held frame raise nothing (measured), so they cannot be watched
+# here. Reading ``tb_frame``/``gi_frame`` from outside trusted code is how a forger walks from its own traceback
+# or generator up to pytest's frames.
+_FRAME_MEMBERS = frozenset({"tb_frame", "gi_frame", "cr_frame", "ag_frame"})
 _WATCHED_SETATTR_MODULES = ("_pytest", "pytest", "pluggy", "unittest", "time")
 
 _lock = threading.Lock()
@@ -183,6 +189,8 @@ def _hook(event: str, args: tuple[Any, ...]) -> None:
     policy = _policy_for(event)
     if policy is None or _busy:
         return
+    if event == "object.__getattr__" and (len(args) < 2 or args[1] not in _FRAME_MEMBERS):
+        return  # only the frame-yielding members matter; every other restricted read is ignored
     _busy = True
     try:
         frame = sys._getframe(1)

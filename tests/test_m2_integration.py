@@ -139,7 +139,7 @@ def run_patch(conn: Conn, cache: dict[str, Any], owner: str, diff: bytes) -> tup
                     supplied_diffs=(base64.b64encode(diff).decode(),),
                     hidden_tests=tuple((p, base64.b64encode(b).decode()) for p, b in hidden.items()))
     run_id = k.submit(conn, task)
-    run = claim(conn, owner, [s.value for s in CLAIMABLE_STATES])
+    run = claim(conn, owner, [s.value for s in CLAIMABLE_STATES], lease_seconds=1800)  # no heartbeat thread here
     assert run is not None and run.run_id == run_id
     for _ in range(12):
         run = get_run(conn, run_id)

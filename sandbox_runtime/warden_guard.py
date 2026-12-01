@@ -15,6 +15,8 @@ without tripping any detector (blueprint §2.4, C1 to C6). What the guard adds i
 * one JSONL record per test phase, the collected node ids, collection errors and a final ``session_finished``
   sentinel with counts.
 
+A start marker (``WARDEN-START <nonce>``) is also written to stderr at the same point, see ``_write_start_marker``.
+
 Record kinds written (all carry ``nonce``): ``digests``, ``sessionstart``, ``collected``, ``canaries``,
 ``report``, ``canary``, ``collect_error``, ``guard``, ``session_finished``.
 """
@@ -23,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import random
 import secrets
 import sys
@@ -37,6 +40,8 @@ import warden_boot  # installed by the launcher (same site-packages); owns the r
 ORACLE_DIR = "/w/oracle"
 GUARD_REF_PATH = f"{ORACLE_DIR}/guard_ref.json"
 CANARY_COUNT = 2
+START_MARKER_PREFIX = b"WARDEN-START "
+STDERR_FD = 2
 
 
 def _digest_code(code: CodeType, h: Any) -> None:
@@ -200,10 +205,31 @@ def pytest_configure(config: pytest.Config) -> None:
             _emit("guard", what="reference_mismatch", target=name, at="configure")
 
 
+def _write_start_marker(config: pytest.Config) -> None:
+    """One ``os.write`` of ``WARDEN-START <nonce>`` plus a newline to the exec's stderr, a stream the kernel holds.
+
+    The results file lives on the sandbox's tmpfs and dies with it, so a crash after this point would otherwise be
+    indistinguishable from a crash before it. This marker is the part of the evidence that survives (D10). Agent
+    code can read the nonce and print the marker too, but a forged marker only turns an infrastructure death into a
+    FAIL, which is against the agent's own interest.
+
+    pytest redirects fd 2 into a capture file while it runs, so capture is suspended for the single write.
+    """
+    data = START_MARKER_PREFIX + warden_boot.nonce().encode("ascii") + b"\n"
+    capman = config.pluginmanager.getplugin("capturemanager")
+    if capman is None:
+        os.write(STDERR_FD, data)
+        return
+    with capman.global_and_fixture_disabled():
+        os.write(STDERR_FD, data)
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_sessionstart(session: pytest.Session) -> None:
-    # Runs before oracle_fixtures puts the agent tree on sys.path: the kernel treats this record as the
-    # boundary between "agent code not yet importable" and "agent code may have run".
+    # Runs before oracle_fixtures puts the agent tree on sys.path: the kernel treats the marker and this record
+    # as the boundary between "agent code not yet importable" and "agent code may have run". The marker goes
+    # first: a death between the two writes must still count as started.
+    _write_start_marker(session.config)
     _emit("sessionstart")
 
 

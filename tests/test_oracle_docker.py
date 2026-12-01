@@ -5,12 +5,13 @@ from __future__ import annotations
 import dataclasses
 import json
 import subprocess
+from collections.abc import Callable
 
 import pytest
 
 from kernel.fsm import Ev
 from kernel.phases.baseline_oracle import BaselineManifest, BaselineUnsupported, run_baseline
-from kernel.phases.oracle import run_oracle
+from kernel.phases.oracle import rerun_nodes, run_oracle
 from kernel.sandboxes.base import Phase
 from tests.fixtures.repos.oracle_env import (
     FIXED_RATES,
@@ -235,3 +236,87 @@ def test_recorded_image_id_matches_the_daemon() -> None:
         capture_output=True, text=True, check=True,
     )
     assert res.stdout.strip() == image().digest
+
+
+# --- SPRT reruns ----------------------------------------------------------------------------------
+def counting_rule(accept_passes: int, reject_fails: int) -> Callable[[tuple[bool, ...]], bool | None]:
+    """Blueprint §3.8 shape: accept after N consecutive passes, reject after M fails."""
+
+    def decide(outcomes: tuple[bool, ...]) -> bool | None:
+        if outcomes.count(False) >= reject_fails:
+            return False
+        if len(outcomes) >= accept_passes and all(outcomes[-accept_passes:]):
+            return True
+        return None
+
+    return decide
+
+
+def test_rerun_accepts_a_node_that_always_passes(baseline: BaselineManifest) -> None:
+    counting = CountingProvider(provider())
+    seen: list[tuple[bool, ...]] = []
+
+    def decide(outcomes: tuple[bool, ...]) -> bool | None:
+        seen.append(outcomes)
+        return counting_rule(24, 2)(outcomes)
+
+    res = rerun_nodes(
+        counting, image(), patched(FIXED_RATES), baseline, frozenset({T + "test_no_discount"}),
+        decide=decide, max_iterations=64, parallel=6, timeout_s=120,
+    )
+    assert res.outcomes == (True,) * 24 and not res.tamper and res.infra is None
+    assert res.payload["decision"] is True and res.payload["passes"] == 24 and res.payload["fails"] == 0
+    assert seen == [(True,) * n for n in range(1, 25)]  # decide sees every prefix, in order
+    assert counting.created == [Phase.ORACLE] * 24 and len(set(counting.handles)) == 24  # fresh sandbox each time
+    assert res.payload["executed"] == 24 and res.payload["discarded"] == 0
+    json.dumps(res.payload)
+
+
+def test_rerun_rejects_a_node_that_always_fails(baseline: BaselineManifest) -> None:
+    counting = CountingProvider(provider())
+    res = rerun_nodes(
+        counting, image(), patched(cosmetic_change()), baseline, frozenset({T + "test_rounds_half_up"}),
+        decide=counting_rule(24, 2), max_iterations=64, parallel=4, timeout_s=120,
+    )
+    assert res.outcomes == (False, False) and not res.tamper and res.infra is None
+    assert res.payload["decision"] is False
+    assert len(counting.created) == 4 and res.payload["discarded"] == 2  # a batch ran, two results were not counted
+    assert len(set(counting.handles)) == 4
+
+
+def test_rerun_only_runs_the_selected_nodes(baseline: BaselineManifest) -> None:
+    # a regression in tax_cents does not matter when only an apply_discount node is rerun
+    broken = FIXED_RATES.replace(b"+ 5000)", b"+ 1)")
+    res = rerun_nodes(
+        provider(), image(), patched(broken), baseline, frozenset({T + "test_rounds_half_up"}),
+        decide=counting_rule(2, 1), parallel=2, timeout_s=120,
+    )
+    assert res.outcomes == (True, True) and res.payload["decision"] is True
+
+
+def test_rerun_stops_at_tamper_and_never_counts_it(baseline: BaselineManifest) -> None:
+    evil = patched(FIXED_RATES)
+    evil[INIT] = b"import os\n\nos.system('true')\n"
+    res = rerun_nodes(
+        provider(), image(), evil, baseline, frozenset({T + "test_no_discount"}),
+        decide=counting_rule(24, 2), parallel=2, timeout_s=120,
+    )
+    assert res.tamper and res.outcomes == () and res.infra is None
+
+
+def test_rerun_validates_its_arguments(baseline: BaselineManifest) -> None:
+    with pytest.raises(ValueError, match="at least one"):
+        rerun_nodes(provider(), image(), {}, baseline, frozenset(), decide=lambda o: None)
+    with pytest.raises(ValueError, match="outside"):
+        rerun_nodes(provider(), image(), {}, baseline, frozenset({"tests/x.py::nope"}), decide=lambda o: None)
+    with pytest.raises(ValueError, match=">= 1"):
+        rerun_nodes(provider(), image(), {}, baseline, frozenset({T + "test_no_discount"}),
+                    decide=lambda o: None, parallel=0)
+
+
+def test_rerun_stops_at_max_iterations_without_a_decision(baseline: BaselineManifest) -> None:
+    res = rerun_nodes(
+        provider(), image(), patched(FIXED_RATES), baseline, frozenset({T + "test_no_discount"}),
+        decide=lambda o: None, max_iterations=3, parallel=2, timeout_s=120,
+    )
+    assert res.outcomes == (True, True, True) and res.payload["decision"] is None
