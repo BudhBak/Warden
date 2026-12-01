@@ -1,0 +1,54 @@
+[project]
+name = "warden"
+version = "1.0.0"
+description = "WARDEN: a clean-room integrity kernel for coding agents"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi==0.115.12",
+    "uvicorn==0.34.2",
+    "psycopg[binary]==3.2.9",
+    "psycopg-pool==3.2.6",
+    "httpx==0.28.1",
+    "cryptography==44.0.3",
+    "e2b==2.64.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==8.3.5",
+    "hypothesis==6.131.9",
+    "ruff==0.11.8",
+    "mypy==1.15.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["kernel", "cli", "sandbox_runtime", "witness_runtime"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "RUF"]
+ignore = ["S101", "S603", "S607", "RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "B"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+ignore_missing_imports = true
+exclude = ["tests/fixtures/"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "db: requires a live Postgres (WARDEN_TEST_DSN or local docker)",
+    "e2b: requires E2B_API_KEY and network",
+    "docker: requires a local docker daemon",
+]

@@ -1,0 +1,201 @@
+"""Local Docker backend for development and CI. It enforces the same contract as E2B, with container
+isolation instead of a VM.
+
+Certificates record ``isolation = "container"`` for runs on this backend, and ``warden verify
+--require exact`` refuses them: assumption A1 (VM isolation) does not hold for containers.
+
+Each sandbox is a fresh container started with:
+  --network none (every phase except A, which gets the default bridge for package-index access)
+  --read-only rootfs, tmpfs /tmp (noexec, nosuid), --cap-drop ALL, no-new-privileges, pids/memory caps,
+  the uid 1000 sandbox user, and a host staging dir bind-mounted read-only at /w.
+"""
+
+from __future__ import annotations
+
+import os
+import posixpath
+import secrets
+import shutil
+import subprocess
+import tempfile
+import time
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from types import TracebackType
+from typing import Self
+
+from kernel.sandboxes.base import (
+    INTERNET_PHASES,
+    WORK_ROOT,
+    ExecResult,
+    ImageRef,
+    Phase,
+    SandboxDead,
+    SandboxError,
+    redact_id,
+    validate_dest,
+    validate_tree_path,
+)
+
+_SALT = secrets.token_bytes(16)
+SANDBOX_UID = "1000:1000"
+
+
+def _docker(*args: str, timeout: float = 120.0, stdin: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+    try:
+        return subprocess.run(
+            ["docker", *args], input=stdin, capture_output=True, timeout=timeout, check=False
+        )
+    except FileNotFoundError as exc:
+        raise SandboxError("docker CLI not found") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise SandboxError(f"docker {args[0]} timed out") from exc
+
+
+class DockerSandbox:
+    def __init__(self, cid: str, stage: Path, phase: Phase, image: ImageRef) -> None:
+        self._cid = cid
+        self._stage = stage
+        self.phase = phase
+        self.image = image
+        self._dead = False
+
+    def __repr__(self) -> str:
+        return f"DockerSandbox(phase={self.phase.value}, handle={self.handle})"
+
+    @property
+    def handle(self) -> str:
+        return redact_id(self._cid, _SALT)
+
+    def _ensure_alive(self) -> None:
+        if self._dead:
+            raise SandboxDead(f"sandbox {self.handle} is dead")
+
+    def upload_tree(self, files: Mapping[str, bytes], dest: str) -> None:
+        self._ensure_alive()
+        validate_dest(dest)
+        base = self._stage / Path(posixpath.relpath(dest, WORK_ROOT))
+        for rel, data in files.items():
+            validate_tree_path(rel)
+            target = (base / Path(*rel.split("/"))).resolve()
+            if self._stage.resolve() not in target.parents:
+                raise ValueError(f"path escapes stage: {rel!r}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        # The bind mount is read-only inside the container, so the sandbox user cannot modify the tree.
+
+    def run(
+        self,
+        argv: Sequence[str],
+        *,
+        env: Mapping[str, str] | None = None,
+        cwd: str = WORK_ROOT,
+        timeout_s: float = 60.0,
+        stdin: bytes | None = None,
+        max_output: int = 4 * 1024 * 1024,
+    ) -> ExecResult:
+        self._ensure_alive()
+        if not argv:
+            raise ValueError("empty argv")
+        cmd = ["docker", "exec", "-u", SANDBOX_UID, "-w", cwd]
+        if stdin is not None:
+            cmd.append("-i")
+        for k, v in (env or {}).items():
+            cmd += ["-e", f"{k}={v}"]
+        cmd += [self._cid, *argv]
+        start = time.monotonic()
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            out, err = proc.communicate(input=stdin, timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            self.kill()  # a timeout kills the whole sandbox, so no process can linger
+            return ExecResult(-1, b"", b"", True, int((time.monotonic() - start) * 1000))
+        if not self._is_running():
+            self._dead = True
+            raise SandboxDead("container died during command")
+        truncated = len(out) > max_output or len(err) > max_output
+        return ExecResult(
+            int(proc.returncode),
+            out[:max_output],
+            err[:max_output],
+            False,
+            int((time.monotonic() - start) * 1000),
+            truncated,
+        )
+
+    def _is_running(self) -> bool:
+        res = _docker("inspect", "-f", "{{.State.Running}}", self._cid, timeout=30)
+        return res.returncode == 0 and res.stdout.strip() == b"true"
+
+    def read_file(self, path: str, max_bytes: int) -> bytes:
+        self._ensure_alive()
+        res = _docker("exec", "-u", SANDBOX_UID, self._cid, "head", "-c", str(max_bytes + 1), path, timeout=60)
+        if res.returncode != 0:
+            raise SandboxError(f"read failed for {path}")
+        if len(res.stdout) > max_bytes:
+            raise SandboxError(f"{path} exceeds {max_bytes} bytes")
+        return res.stdout
+
+    def kill(self) -> None:
+        if not self._dead:
+            self._dead = True
+        _docker("rm", "-f", self._cid, timeout=60)
+        shutil.rmtree(self._stage, ignore_errors=True)
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self, et: type[BaseException] | None, ev: BaseException | None, tb: TracebackType | None
+    ) -> None:
+        self.kill()
+
+
+class DockerProvider:
+    name = "docker"
+    isolation = "container"
+
+    def __init__(self, stage_root: str | None = None) -> None:
+        self._stage_root = stage_root or os.environ.get("WARDEN_DOCKER_STAGE") or tempfile.gettempdir()
+        if _docker("version", "--format", "{{.Server.Version}}", timeout=30).returncode != 0:
+            raise SandboxError("docker daemon is not reachable")
+
+    def observed_digest(self, reference: str) -> str:
+        res = _docker("image", "inspect", "--format", "{{.Id}}", reference, timeout=30)
+        if res.returncode != 0:
+            raise SandboxError(f"image {reference!r} is not present locally")
+        return res.stdout.decode().strip()
+
+    def create(self, phase: Phase, image: ImageRef, *, timeout_s: int = 600) -> DockerSandbox:
+        observed = self.observed_digest(image.reference)
+        if observed != image.digest:
+            raise SandboxError(f"image digest mismatch: pinned {image.digest}, observed {observed}")
+        stage = Path(tempfile.mkdtemp(prefix="warden-stage-", dir=self._stage_root))
+        args = [
+            "run", "-d", "--rm",
+            "--read-only",
+            "--tmpfs", "/tmp:rw,noexec,nosuid,size=256m",  # noqa: S108 -- container path
+            "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges",
+            "--pids-limit", "256",
+            "--memory", "1g",
+            "--user", SANDBOX_UID,
+            "-v", f"{stage}:{WORK_ROOT}:ro",
+            "--label", f"warden.phase={phase.value}",
+        ]
+        if phase not in INTERNET_PHASES:
+            args += ["--network", "none"]
+        args += ["--stop-timeout", "1", image.reference, "sleep", str(timeout_s)]
+        res = _docker(*args, timeout=120)
+        if res.returncode != 0:
+            shutil.rmtree(stage, ignore_errors=True)
+            raise SandboxError(f"container create failed: {res.stderr.decode(errors='replace')[:200]}")
+        cid = res.stdout.decode().strip()
+        return DockerSandbox(cid, stage, phase, image)

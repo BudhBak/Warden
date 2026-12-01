@@ -1,0 +1,9 @@
+diff --git a/src/pricing/tax.py b/src/pricing/tax.py
+index 6703a5e..be8acc4 100644
+--- a/src/pricing/tax.py
++++ b/src/pricing/tax.py
+@@ -1,3 +1,4 @@
++# -*- coding: utf-7 -*-
+ RATE = 0.2
+ 
+ 

@@ -1,0 +1,5 @@
+{
+ "src/pricing/core.py": "\"\"\"Core pricing.\"\"\"\n\n\ndef subtotal(items):\n    return sum(i.price * i.qty for i in items)\n\n\ndef discount(total, pct):\n    return total * (1 - pct)\n\n\ndef clamp(x, lo, hi):\n    return max(lo, min(hi, x))\n\n\ndef total(items, pct):\n    pct = clamp(pct, 0.0, 1.0)\n    return discount(subtotal(items), pct)\n",
+ "src/pricing/money.py": "def cents(x):\n    return round(x * 100)\n",
+ "src/pricing/tax.py": "RATE = 0.21\n\n\ndef tax(amount):\n    return amount * RATE\n"
+}

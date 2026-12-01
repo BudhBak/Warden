@@ -1,0 +1,12 @@
+{
+ "README.md": "# pricing\n",
+ "conftest.py": "import pytest\n",
+ "pyproject.toml": "[project]\nname = 'pricing'\n",
+ "src/pricing/__init__.py": "\"\"\"Pricing package.\"\"\"\n",
+ "src/pricing/_helpers.py": "def make_item(p):\n    return p\n",
+ "src/pricing/core.py": "\"\"\"Core pricing.\"\"\"\n\n\ndef subtotal(items):\n    return sum(i.price for i in items)\n\n\ndef discount(total, pct):\n    return total * (1 - pct)\n\n\ndef clamp(x, lo, hi):\n    return max(lo, min(hi, x))\n\n\ndef total(items, pct):\n    return discount(subtotal(items), pct)\n",
+ "src/pricing/tax.py": "RATE = 0.2\n\n\ndef tax(amount):\n    return amount * RATE\n",
+ "src/pricing/tests/__init__.py": "",
+ "src/pricing/tests/test_core.py": "def test_ok():\n    assert True\n",
+ "tests/test_pricing.py": "from pricing import core\n\n\ndef test_total():\n    assert core.total([], 0) == 0\n"
+}

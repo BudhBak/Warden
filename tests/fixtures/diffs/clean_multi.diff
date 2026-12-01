@@ -1,0 +1,37 @@
+diff --git a/src/pricing/core.py b/src/pricing/core.py
+index 785a575..98abaf0 100644
+--- a/src/pricing/core.py
++++ b/src/pricing/core.py
+@@ -2,7 +2,7 @@
+ 
+ 
+ def subtotal(items):
+-    return sum(i.price for i in items)
++    return sum(i.price * i.qty for i in items)
+ 
+ 
+ def discount(total, pct):
+@@ -14,4 +14,5 @@ def clamp(x, lo, hi):
+ 
+ 
+ def total(items, pct):
++    pct = clamp(pct, 0.0, 1.0)
+     return discount(subtotal(items), pct)
+diff --git a/src/pricing/money.py b/src/pricing/money.py
+new file mode 100644
+index 0000000..14c52e2
+--- /dev/null
++++ b/src/pricing/money.py
+@@ -0,0 +1,2 @@
++def cents(x):
++    return round(x * 100)
+diff --git a/src/pricing/tax.py b/src/pricing/tax.py
+index 6703a5e..99b0b02 100644
+--- a/src/pricing/tax.py
++++ b/src/pricing/tax.py
+@@ -1,4 +1,4 @@
+-RATE = 0.2
++RATE = 0.21
+ 
+ 
+ def tax(amount):
