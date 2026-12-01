@@ -1,0 +1,178 @@
+"""Provider descriptions, request building and response normalisation.
+
+No vendor SDKs: requests are plain ``httpx.Request`` objects. Nothing journaled contains a float
+(temperature is an int of thousandths) so ``to_json`` output is JCS-safe. API keys are excluded
+from ``repr``/``str`` and never placed in exceptions or events.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+import httpx
+
+from kernel.llm.errors import ProviderResponseError
+
+Kind = Literal["anthropic", "openai_compat"]
+
+ANTHROPIC_VERSION = "2023-06-01"
+ANTHROPIC_URL = "https://api.anthropic.com"
+OPENROUTER_URL = "https://openrouter.ai/api/v1"
+OPENAI_URL = "https://api.openai.com/v1"
+
+DEFAULT_PATCHER_MODEL = "claude-sonnet-5-5"
+DEFAULT_HAIKU_MODEL = "claude-haiku-5-5"
+DEFAULT_ALT_MODEL = "openai/gpt-5.5"
+
+
+@dataclass(frozen=True)
+class Message:
+    role: str
+    content: str
+
+
+@dataclass(frozen=True)
+class LLMRequest:
+    role: str
+    system: str
+    messages: tuple[Message, ...]
+    max_tokens: int
+    temperature: int | None  # thousandths (0..2000); None = provider default
+    response_schema: dict[str, Any] | None
+    idempotency_key: str
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "role": self.role,
+            "system": self.system,
+            "messages": [{"role": m.role, "content": m.content} for m in self.messages],
+            "max_tokens": self.max_tokens,
+            "temperature": self.temperature,
+            "response_schema": self.response_schema,
+            "idempotency_key": self.idempotency_key,
+        }
+
+    @classmethod
+    def from_json(cls, obj: Mapping[str, Any]) -> LLMRequest:
+        temp = obj["temperature"]
+        if temp is not None and (isinstance(temp, bool) or not isinstance(temp, int)):
+            raise ValueError("temperature must be an int of thousandths or null")
+        return cls(
+            role=str(obj["role"]),
+            system=str(obj["system"]),
+            messages=tuple(Message(str(m["role"]), str(m["content"])) for m in obj["messages"]),
+            max_tokens=int(obj["max_tokens"]),
+            temperature=temp,
+            response_schema=obj["response_schema"],
+            idempotency_key=str(obj["idempotency_key"]),
+        )
+
+
+@dataclass(frozen=True)
+class LLMResponse:
+    text: str
+    input_tokens: int
+    output_tokens: int
+    model: str
+    stop_reason: str
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "text": self.text,
+            "usage": {"input_tokens": self.input_tokens, "output_tokens": self.output_tokens},
+            "model": self.model,
+            "stop_reason": self.stop_reason,
+        }
+
+    @classmethod
+    def from_json(cls, obj: Mapping[str, Any]) -> LLMResponse:
+        usage = obj["usage"]
+        return cls(
+            text=str(obj["text"]),
+            input_tokens=int(usage["input_tokens"]),
+            output_tokens=int(usage["output_tokens"]),
+            model=str(obj["model"]),
+            stop_reason=str(obj["stop_reason"]),
+        )
+
+
+@dataclass(frozen=True)
+class Provider:
+    name: str
+    vendor: str  # vendor of the *model* (an OpenRouter route to Claude has vendor "anthropic")
+    base_url: str
+    api_key: str = field(repr=False)
+    model: str
+    kind: Kind
+
+    def __repr__(self) -> str:
+        return f"Provider(name={self.name!r}, vendor={self.vendor!r}, model={self.model!r}, kind={self.kind!r})"
+
+    __str__ = __repr__
+
+    def build_request(self, req: LLMRequest) -> httpx.Request:
+        base = self.base_url.rstrip("/")
+        body: dict[str, Any]
+        if self.kind == "anthropic":
+            system = req.system
+            if req.response_schema is not None:
+                schema_text = json.dumps(req.response_schema, sort_keys=True, separators=(",", ":"))
+                system = f"{system}\n\nRespond with only JSON conforming to this JSON Schema: {schema_text}".strip()
+            body = {
+                "model": self.model,
+                "max_tokens": req.max_tokens,
+                "messages": [{"role": m.role, "content": m.content} for m in req.messages],
+            }
+            if system:
+                body["system"] = system
+            headers = {"x-api-key": self.api_key, "anthropic-version": ANTHROPIC_VERSION}
+            url = f"{base}/v1/messages"
+        else:
+            msgs: list[dict[str, str]] = []
+            if req.system:
+                msgs.append({"role": "system", "content": req.system})
+            msgs.extend({"role": m.role, "content": m.content} for m in req.messages)
+            body = {"model": self.model, "max_tokens": req.max_tokens, "messages": msgs}
+            if req.response_schema is not None:
+                body["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {"name": "warden_output", "schema": req.response_schema, "strict": True},
+                }
+            headers = {"Authorization": f"Bearer {self.api_key}"}
+            url = f"{base}/chat/completions"
+        if req.temperature is not None:
+            body["temperature"] = req.temperature / 1000
+        headers["content-type"] = "application/json"
+        headers["idempotency-key"] = req.idempotency_key
+        content = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        return httpx.Request("POST", url, headers=headers, content=content)
+
+    def parse_response(self, resp: httpx.Response) -> LLMResponse:
+        try:
+            data = json.loads(resp.content)
+            if self.kind == "anthropic":
+                text = "".join(b.get("text", "") for b in data["content"] if b.get("type") == "text")
+                usage = data["usage"]
+                return LLMResponse(
+                    text,
+                    int(usage["input_tokens"]),
+                    int(usage["output_tokens"]),
+                    str(data["model"]),
+                    str(data.get("stop_reason") or "unknown"),
+                )
+            choice = data["choices"][0]
+            usage = data.get("usage") or {}
+            finish = {"stop": "end_turn", "length": "max_tokens", "tool_calls": "tool_use"}
+            raw_finish = str(choice.get("finish_reason") or "unknown")
+            return LLMResponse(
+                str((choice.get("message") or {}).get("content") or ""),
+                int(usage.get("prompt_tokens", 0)),
+                int(usage.get("completion_tokens", 0)),
+                str(data.get("model") or self.model),
+                finish.get(raw_finish, raw_finish),
+            )
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+            raise ProviderResponseError(f"unparseable {self.kind} response from {self.name}") from exc

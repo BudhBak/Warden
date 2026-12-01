@@ -1,0 +1,511 @@
+"""Resilience router: error classes, retry, circuit breaker, token bucket and fallback chains (§3.10).
+
+Zero dependencies beyond ``httpx``. No module-level mutable state: breaker and bucket state live in
+a :class:`RouterState`, clock and RNG are injected, so tests take no real time and one run's router
+can be rebuilt from scratch.
+
+Journal integration contract (the orchestrator wires this): the kernel wraps each LLM call as
+``journal.run_step(f"llm/{role}/{call_index}", request.to_json(), lambda: router.call(...).to_json())``.
+On resume, finished steps return the stored response without calling the network.
+
+``TIMEOUT_AFTER_DISPATCH`` is surfaced through ``verify_before_retry``: a hook
+``(provider, request) -> bool`` the caller (the journal layer) supplies. It receives the request
+(whose ``idempotency_key`` identifies the dispatched call) and returns True to retry on the same
+provider or False to fail over. The default retries.
+
+If every provider is OPEN, FORCED_OPEN or terminal, :class:`AllProvidersOpen` is raised; the kernel
+maps it to FSM row 29 (DEGRADED, fail closed). Unverified work is never passed through.
+"""
+
+from __future__ import annotations
+
+import random
+import time
+from collections import deque
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
+from enum import StrEnum
+from typing import Any, Final, Protocol
+
+import httpx
+
+from kernel.llm.chaos import ChaosTransport
+from kernel.llm.errors import (
+    AllProvidersOpen,
+    ConfigError,
+    ErrorClass,
+    ProviderResponseError,
+    classify,
+    retry_after,
+)
+from kernel.llm.providers import (
+    ANTHROPIC_URL,
+    DEFAULT_ALT_MODEL,
+    DEFAULT_HAIKU_MODEL,
+    DEFAULT_PATCHER_MODEL,
+    OPENAI_URL,
+    OPENROUTER_URL,
+    LLMRequest,
+    LLMResponse,
+    Message,
+    Provider,
+)
+
+__all__ = [
+    "AllProvidersOpen",
+    "Breaker",
+    "BreakerState",
+    "Clock",
+    "ConfigError",
+    "ManualClock",
+    "Router",
+    "RouterState",
+    "SystemClock",
+    "TokenBucket",
+    "default_chains",
+    "full_jitter",
+]
+
+ROLES: Final = ("patcher", "forger", "claims", "explainer")
+MAX_ATTEMPTS: Final = 4
+BACKOFF_BASE_S: Final = 0.5
+BACKOFF_CAP_S: Final = 8.0
+SCHEMA_REASKS: Final = 2
+_RETRY_LIMITS: Final[dict[ErrorClass, int]] = {
+    ErrorClass.RATE_LIMITED: 3,
+    ErrorClass.OVERLOADED: 2,
+    ErrorClass.CONNECT_ERROR: 3,
+    ErrorClass.STREAM_ABORTED: 3,
+    ErrorClass.TIMEOUT_AFTER_DISPATCH: 2,
+}
+
+
+class Clock(Protocol):
+    def now(self) -> float: ...
+    def sleep(self, seconds: float) -> None: ...
+
+
+class SystemClock:
+    def now(self) -> float:
+        return time.monotonic()
+
+    def sleep(self, seconds: float) -> None:
+        if seconds > 0:
+            time.sleep(seconds)
+
+
+class ManualClock:
+    """Deterministic clock: ``sleep`` advances time instantly."""
+
+    def __init__(self, start: float = 0.0) -> None:
+        self._t = start
+        self.slept: list[float] = []
+
+    def now(self) -> float:
+        return self._t
+
+    def advance(self, seconds: float) -> None:
+        self._t += seconds
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self._t += max(0.0, seconds)
+
+
+def full_jitter(rng: random.Random, n: int) -> float:
+    """``random(0, min(8, 0.5 * 2**n))`` for retry number ``n`` (0-based)."""
+    return rng.uniform(0.0, min(BACKOFF_CAP_S, BACKOFF_BASE_S * 2**n))
+
+
+class BreakerState(StrEnum):
+    CLOSED = "CLOSED"
+    OPEN = "OPEN"
+    HALF_OPEN = "HALF_OPEN"
+    FORCED_OPEN = "FORCED_OPEN"
+
+
+class Breaker:
+    """Count-based resilience4j-style breaker."""
+
+    def __init__(
+        self,
+        clock: Clock,
+        *,
+        window: int = 20,
+        min_calls: int = 10,
+        failure_rate: float = 0.5,
+        open_seconds: float = 30.0,
+        probes: int = 2,
+        slow_seconds: float = 30.0,
+    ) -> None:
+        self._clock = clock
+        self._window: deque[bool] = deque(maxlen=window)  # True = failure
+        self._min_calls = min_calls
+        self._failure_rate = failure_rate
+        self._open_seconds = open_seconds
+        self._probes = probes
+        self._slow = slow_seconds
+        self._state = BreakerState.CLOSED
+        self._opened_at = 0.0
+        self._permitted = 0
+        self._probe_ok = 0
+
+    @property
+    def state(self) -> BreakerState:
+        if self._state is BreakerState.OPEN and self._clock.now() - self._opened_at >= self._open_seconds:
+            self._state = BreakerState.HALF_OPEN
+            self._permitted = 0
+            self._probe_ok = 0
+        return self._state
+
+    def allow(self) -> bool:
+        st = self.state
+        if st is BreakerState.CLOSED:
+            return True
+        if st is BreakerState.HALF_OPEN and self._permitted < self._probes:
+            self._permitted += 1
+            return True
+        return False
+
+    def force_open(self) -> None:
+        self._state = BreakerState.FORCED_OPEN
+
+    def _trip(self) -> None:
+        self._state = BreakerState.OPEN
+        self._opened_at = self._clock.now()
+        self._window.clear()
+
+    def record(self, success: bool, duration: float = 0.0) -> None:
+        """Record one permitted call; a call slower than ``slow_seconds`` counts as a failure."""
+        st = self.state
+        if st is BreakerState.FORCED_OPEN:
+            return
+        ok = success and duration <= self._slow
+        if st is BreakerState.HALF_OPEN:
+            if not ok:
+                self._trip()
+                return
+            self._probe_ok += 1
+            if self._probe_ok >= self._probes:
+                self._state = BreakerState.CLOSED
+                self._window.clear()
+            return
+        if st is BreakerState.OPEN:
+            return
+        self._window.append(not ok)
+        n = len(self._window)
+        if n >= self._min_calls and sum(self._window) / n >= self._failure_rate:
+            self._trip()
+
+    def record_ignored(self) -> None:
+        """A permitted call whose outcome is neutral (e.g. RATE_LIMITED): frees a half-open probe slot."""
+        if self._state is BreakerState.HALF_OPEN and self._permitted > 0:
+            self._permitted -= 1
+
+
+class TokenBucket:
+    def __init__(self, clock: Clock, *, capacity: int = 20, refill_per_second: float = 2.0) -> None:
+        self._clock = clock
+        self._capacity = float(capacity)
+        self._rate = refill_per_second
+        self._tokens = float(capacity)
+        self._stamp = clock.now()
+        self.available_at = 0.0
+
+    def _refill(self) -> None:
+        now = self._clock.now()
+        self._tokens = min(self._capacity, self._tokens + (now - self._stamp) * self._rate)
+        self._stamp = now
+
+    def drain(self, retry_after_s: float) -> None:
+        self._refill()
+        self._tokens = 0.0
+        self.available_at = self._clock.now() + retry_after_s
+
+    def wait_time(self) -> float:
+        """Seconds until a token is available (0 when one is)."""
+        self._refill()
+        now = self._clock.now()
+        gate = max(0.0, self.available_at - now)
+        need = max(0.0, (1.0 - self._tokens) / self._rate) if self._rate > 0 else 0.0
+        return max(gate, need)
+
+    def take(self) -> None:
+        self._refill()
+        self._tokens = max(0.0, self._tokens - 1.0)
+
+
+class RouterState:
+    """All mutable per-run router state (breakers and buckets). Build a fresh one to rebuild a run."""
+
+    def __init__(self, clock: Clock) -> None:
+        self.clock = clock
+        self._breakers: dict[str, Breaker] = {}
+        self._buckets: dict[str, TokenBucket] = {}
+
+    def breaker(self, name: str) -> Breaker:
+        if name not in self._breakers:
+            self._breakers[name] = Breaker(self.clock)
+        return self._breakers[name]
+
+    def bucket(self, name: str) -> TokenBucket:
+        if name not in self._buckets:
+            self._buckets[name] = TokenBucket(self.clock)
+        return self._buckets[name]
+
+
+def _key(env: Mapping[str, str], name: str) -> str | None:
+    value = env.get(name, "").strip()
+    return value or None
+
+
+def default_chains(env: Mapping[str, str]) -> dict[str, list[Provider]]:
+    """Per-role fallback chains from the environment; providers lacking an API key are absent."""
+    anth = _key(env, "ANTHROPIC_API_KEY")
+    orr = _key(env, "OPENROUTER_API_KEY")
+    oai = _key(env, "OPENAI_API_KEY")
+    sonnet = env.get("WARDEN_PATCHER_MODEL") or DEFAULT_PATCHER_MODEL
+    haiku = env.get("WARDEN_CLAIMS_MODEL") or DEFAULT_HAIKU_MODEL
+    alt = env.get("WARDEN_ALT_MODEL") or DEFAULT_ALT_MODEL
+    alt_vendor = alt.split("/", 1)[0] if "/" in alt else "openai"
+    alt_bare = alt.split("/", 1)[1] if "/" in alt else alt
+
+    def claude(model: str, tag: str) -> list[Provider]:
+        out: list[Provider] = []
+        if anth:
+            out.append(Provider(f"anthropic-{tag}", "anthropic", ANTHROPIC_URL, anth, model, "anthropic"))
+        if orr:
+            out.append(
+                Provider(f"openrouter-{tag}", "anthropic", OPENROUTER_URL, orr, f"anthropic/{model}", "openai_compat")
+            )
+        return out
+
+    alt_chain: list[Provider] = []
+    if orr:
+        alt_chain.append(Provider("openrouter-alt", alt_vendor, OPENROUTER_URL, orr, alt, "openai_compat"))
+    if oai and alt_vendor == "openai":
+        alt_chain.append(Provider("openai-alt", "openai", OPENAI_URL, oai, alt_bare, "openai_compat"))
+
+    patcher = claude(sonnet, "patcher") + alt_chain
+    if not patcher:
+        raise ConfigError("no provider has an API key (ANTHROPIC_API_KEY / OPENROUTER_API_KEY / OPENAI_API_KEY)")
+    primary_vendor = patcher[0].vendor
+    forger = [p for p in alt_chain if p.vendor != primary_vendor]
+    if not forger:
+        raise ConfigError("no provider with a vendor different from the patcher's primary vendor is configured")
+    small = claude(haiku, "haiku") + alt_chain
+    return {"patcher": patcher, "forger": forger, "claims": list(small), "explainer": list(small)}
+
+
+EventSink = Callable[[str, dict[str, Any]], None]
+
+
+def _noop_sink(kind: str, payload: dict[str, Any]) -> None:
+    return None
+
+
+def _default_verify(provider: Provider, request: LLMRequest) -> bool:
+    return True
+
+
+class Router:
+    def __init__(
+        self,
+        chains: Mapping[str, Sequence[Provider]],
+        *,
+        transport: httpx.BaseTransport | None = None,
+        state: RouterState | None = None,
+        clock: Clock | None = None,
+        rng: random.Random | None = None,
+        on_event: EventSink | None = None,
+        verify_before_retry: Callable[[Provider, LLMRequest], bool] | None = None,
+        chaos_seed: int = 0,
+        chaos_start_index: int = 0,
+    ) -> None:
+        self.chains = {role: tuple(ps) for role, ps in chains.items()}
+        self.clock: Clock = clock or (state.clock if state else SystemClock())
+        self.state = state or RouterState(self.clock)
+        self.rng = rng or random.Random()  # noqa: S311  (backoff jitter, not security)
+        self._emit_cb: EventSink = on_event or _noop_sink
+        self._verify = verify_before_retry or _default_verify
+        self._inner = transport or httpx.HTTPTransport()
+        self._chaos_seed = chaos_seed
+        self._chaos_start = chaos_start_index
+        self._chaos: ChaosTransport | None = None
+        self._client: httpx.Client | None = None
+
+    def __repr__(self) -> str:
+        return f"Router(roles={sorted(self.chains)})"
+
+    @property
+    def chaos_next_index(self) -> int:
+        """Chaos call counter to persist; pass as ``chaos_start_index`` when resuming."""
+        return self._chaos.next_index if self._chaos else self._chaos_start
+
+    def close(self) -> None:
+        if self._client is not None:
+            self._client.close()
+            self._client = None
+
+    def _http(self, run_id: str, role: str) -> httpx.Client:
+        if self._client is None:
+            transport: httpx.BaseTransport = self._inner
+            if self._chaos_seed != 0:
+                self._chaos = ChaosTransport(
+                    self._inner, self._chaos_seed, run_id, self._emit_cb, start_index=self._chaos_start
+                )
+                transport = self._chaos
+            self._client = httpx.Client(transport=transport, timeout=httpx.Timeout(120.0, connect=10.0))
+        elif self._chaos is not None and self._chaos.run_id != run_id:
+            raise ConfigError("a Router instance serves a single run_id when chaos is enabled")
+        if self._chaos is not None:
+            self._chaos.allow = role in ROLES  # chaos only ever touches LLM roles (H5)
+        return self._client
+
+    def _emit(self, payload: dict[str, Any]) -> None:
+        self._emit_cb("llm.retry", payload)
+
+    def call(
+        self,
+        role: str,
+        request: LLMRequest,
+        *,
+        run_id: str,
+        call_index: int,
+        validator: Callable[[str], str | None] | None = None,
+    ) -> LLMResponse:
+        if role not in self.chains:
+            raise ConfigError(f"unknown LLM role {role!r}")
+        client = self._http(run_id, role)
+        reasons: list[str] = []
+        for provider in self.chains[role]:
+            outcome = self._try_provider(client, provider, role, request, call_index, validator)
+            if isinstance(outcome, LLMResponse):
+                return outcome
+            reasons.append(f"{provider.name}:{outcome}")
+            self._emit(
+                {
+                    "action": "failover",
+                    "provider": provider.name,
+                    "class": outcome,
+                    "attempt": 0,
+                    "sleep_ms": 0,
+                    "role": role,
+                    "call_index": call_index,
+                }
+            )
+        raise AllProvidersOpen(role, tuple(reasons))
+
+    def _try_provider(
+        self,
+        client: httpx.Client,
+        provider: Provider,
+        role: str,
+        request: LLMRequest,
+        call_index: int,
+        validator: Callable[[str], str | None] | None,
+    ) -> LLMResponse | str:
+        """Return the response, or a short reason string when this provider must be skipped."""
+        breaker = self.state.breaker(provider.name)
+        bucket = self.state.bucket(provider.name)
+        failures = 0
+        retries: dict[ErrorClass, int] = {}
+        reasks = 0
+        current = request
+        last = "BREAKER_OPEN"
+        while True:
+            if not breaker.allow():
+                return last if failures else breaker.state.value
+            wait = bucket.wait_time()
+            if wait > 0:
+                self.clock.sleep(wait)
+            bucket.take()
+            http_req = provider.build_request(current)
+            t0 = self.clock.now()
+            resp: httpx.Response | None = None
+            cls: ErrorClass | None
+            try:
+                resp = client.send(http_req)
+                cls = classify(resp, body=resp.content)
+            except httpx.HTTPError as exc:
+                cls = classify(exc)
+                if cls is None:
+                    raise
+            duration = self.clock.now() - t0
+
+            parsed: LLMResponse | None = None
+            if cls is None and resp is not None:
+                try:
+                    parsed = provider.parse_response(resp)
+                except ProviderResponseError:
+                    cls = ErrorClass.STREAM_ABORTED
+            if cls is None and parsed is not None:
+                breaker.record(True, duration)
+                err = validator(parsed.text) if validator else None
+                if err is None:
+                    return parsed
+                if reasks >= SCHEMA_REASKS:
+                    return ErrorClass.SCHEMA_INVALID.value
+                reasks += 1
+                self._emit(
+                    {
+                        "action": "retry",
+                        "provider": provider.name,
+                        "class": ErrorClass.SCHEMA_INVALID.value,
+                        "attempt": reasks,
+                        "sleep_ms": 0,
+                        "role": role,
+                        "call_index": call_index,
+                    }
+                )
+                current = replace(
+                    request,
+                    messages=(
+                        *request.messages,
+                        Message("assistant", parsed.text),
+                        Message(
+                            "user",
+                            f"Your previous reply failed validation: {err}\nReply again with a corrected answer only.",
+                        ),
+                    ),
+                    idempotency_key=f"{request.idempotency_key}:reask{reasks}",
+                )
+                continue
+
+            assert cls is not None
+            last = cls.value
+            failures += 1
+            ra = retry_after(resp) if resp is not None else None
+            if cls is ErrorClass.RATE_LIMITED:
+                breaker.record_ignored()
+                bucket.drain(ra or 0.0)
+            elif cls in (ErrorClass.QUOTA_EXHAUSTED, ErrorClass.AUTH):
+                breaker.force_open()
+                return last
+            elif cls is ErrorClass.BAD_REQUEST:
+                breaker.record_ignored()
+                return last
+            else:
+                breaker.record(False, duration)
+            limit = _RETRY_LIMITS.get(cls, 0)
+            used = retries.get(cls, 0)
+            if used >= limit or failures >= MAX_ATTEMPTS:
+                return last
+            if cls is ErrorClass.TIMEOUT_AFTER_DISPATCH and not self._verify(provider, current):
+                return last
+            retries[cls] = used + 1
+            sleep = full_jitter(self.rng, failures - 1)
+            if ra is not None:
+                sleep = max(ra, sleep)
+            self._emit(
+                {
+                    "action": "retry",
+                    "provider": provider.name,
+                    "class": last,
+                    "attempt": failures,
+                    "sleep_ms": round(sleep * 1000),
+                    "role": role,
+                    "call_index": call_index,
+                }
+            )
+            self.clock.sleep(sleep)

@@ -1,0 +1,141 @@
+"""Error classes and response classification for the LLM resilience router (blueprint §3.10)."""
+
+from __future__ import annotations
+
+import json
+from enum import StrEnum
+
+import httpx
+
+
+class ErrorClass(StrEnum):
+    RATE_LIMITED = "RATE_LIMITED"
+    QUOTA_EXHAUSTED = "QUOTA_EXHAUSTED"
+    OVERLOADED = "OVERLOADED"
+    TIMEOUT_AFTER_DISPATCH = "TIMEOUT_AFTER_DISPATCH"
+    STREAM_ABORTED = "STREAM_ABORTED"
+    SCHEMA_INVALID = "SCHEMA_INVALID"
+    AUTH = "AUTH"
+    BAD_REQUEST = "BAD_REQUEST"
+    CONNECT_ERROR = "CONNECT_ERROR"
+
+
+class ConfigError(RuntimeError):
+    """Router or provider configuration cannot satisfy a requirement (e.g. no cross-vendor forger)."""
+
+
+class ProviderResponseError(ValueError):
+    """A 2xx response body could not be normalised into an ``LLMResponse``."""
+
+
+class AllProvidersOpen(RuntimeError):
+    """Every provider in a role's chain is OPEN, FORCED_OPEN or terminal. Kernel maps this to FSM row 29."""
+
+    def __init__(self, role: str, reasons: tuple[str, ...] = ()) -> None:
+        self.role = role
+        self.reasons = reasons
+        super().__init__(f"all providers unavailable for role {role!r}: {', '.join(reasons) or 'none configured'}")
+
+
+_SPEND_MARKERS = (
+    "spend limit",
+    "spending limit",
+    "usage limit",
+    "credit",
+    "quota",
+    "billing",
+    "insufficient funds",
+    "insufficient_quota",
+)
+_CONNECT_EXC = (
+    httpx.ConnectError,
+    httpx.ConnectTimeout,
+    httpx.PoolTimeout,
+    httpx.WriteTimeout,
+    httpx.UnsupportedProtocol,
+)
+
+
+def retry_after(response: httpx.Response) -> float | None:
+    """Seconds from a ``retry-after`` header (delta-seconds form), or None."""
+    raw = response.headers.get("retry-after")
+    if raw is None:
+        return None
+    try:
+        return max(0.0, float(raw.strip()))
+    except ValueError:
+        return None
+
+
+def _is_spend_cap(body: bytes) -> bool:
+    text = body.decode("utf-8", "replace").lower()
+    return any(m in text for m in _SPEND_MARKERS)
+
+
+def _sse_error(body: bytes) -> bool:
+    for raw in body.decode("utf-8", "replace").splitlines():
+        line = raw.strip()
+        if line == "event: error":
+            return True
+        if line.startswith("data:"):
+            try:
+                obj = json.loads(line[5:].strip())
+            except ValueError:
+                continue
+            if isinstance(obj, dict) and ("error" in obj or obj.get("type") == "error"):
+                return True
+    return False
+
+
+def _json_error_status(body: bytes) -> int | None:
+    """OpenRouter sometimes returns HTTP 200 with a top-level error object."""
+    try:
+        obj = json.loads(body)
+    except ValueError:
+        return None
+    if not isinstance(obj, dict) or "error" not in obj or "choices" in obj or "content" in obj:
+        return None
+    err = obj["error"]
+    code = err.get("code") if isinstance(err, dict) else None
+    return code if isinstance(code, int) and 400 <= code < 600 else 500
+
+
+def _from_status(status: int, headers: httpx.Headers, body: bytes, ra: float | None) -> ErrorClass:
+    if status in (401, 403):
+        return ErrorClass.AUTH
+    terminal = headers.get("x-should-retry", "").strip().lower() == "false"
+    if status in (402, 429):
+        if status == 402 or terminal or ra is None or _is_spend_cap(body):
+            return ErrorClass.QUOTA_EXHAUSTED
+        return ErrorClass.RATE_LIMITED
+    if terminal:
+        return ErrorClass.BAD_REQUEST
+    if status >= 500 or status in (408, 409):
+        return ErrorClass.OVERLOADED
+    return ErrorClass.BAD_REQUEST
+
+
+def classify(response_or_exc: httpx.Response | BaseException, *, body: bytes | None = None) -> ErrorClass | None:
+    """Map a response or transport exception to an ``ErrorClass``; None means success."""
+    if isinstance(response_or_exc, BaseException):
+        exc = response_or_exc
+        if isinstance(exc, httpx.ReadTimeout):
+            return ErrorClass.TIMEOUT_AFTER_DISPATCH
+        if isinstance(exc, _CONNECT_EXC):
+            return ErrorClass.CONNECT_ERROR
+        if isinstance(exc, httpx.ReadError | httpx.RemoteProtocolError):
+            return ErrorClass.TIMEOUT_AFTER_DISPATCH
+        if isinstance(exc, httpx.TransportError):
+            return ErrorClass.CONNECT_ERROR
+        return None
+    resp = response_or_exc
+    data = body if body is not None else resp.content
+    status = resp.status_code
+    if 200 <= status < 300:
+        if "text/event-stream" in resp.headers.get("content-type", "") and _sse_error(data):
+            return ErrorClass.STREAM_ABORTED
+        inner = _json_error_status(data)
+        if inner is not None:
+            return _from_status(inner, resp.headers, data, retry_after(resp))
+        return None
+    return _from_status(status, resp.headers, data, retry_after(resp))

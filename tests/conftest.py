@@ -77,3 +77,28 @@ def run_id(app_conn: Conn) -> uuid.UUID:
         task_digest=b"\x01" * 32,
         policy_digest=b"\x02" * 32,
     )
+
+
+@pytest.fixture
+def fresh_db(server_admin_dsn: str) -> Iterator[WardenDB]:
+    """A database of its own for end-to-end tests: ``claim`` takes the oldest claimable run, so runs left
+    behind by other tests in the shared session database would be picked first. Roles are cluster-global,
+    so the app password must match the session fixture's."""
+    name = f"warden_e2e_{uuid.uuid4().hex[:12]}"
+    password = os.environ.get("WARDEN_TEST_APP_PASSWORD", "warden-app-test-pw")
+    with connect(server_admin_dsn, autocommit=True, retries=2) as c:
+        c.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+    try:
+        admin_dsn = make_conninfo(server_admin_dsn, dbname=name)
+        migrate(admin_dsn, password)
+        app_dsn = make_conninfo(server_admin_dsn, dbname=name, user="warden_app", password=password)
+        yield WardenDB(name=name, admin_dsn=admin_dsn, app_dsn=app_dsn, app_password=password)
+    finally:
+        with connect(server_admin_dsn, autocommit=True, retries=2) as c:
+            c.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name)))
+
+
+@pytest.fixture
+def fresh_conn(fresh_db: WardenDB) -> Iterator[Conn]:
+    with connect(fresh_db.app_dsn, autocommit=True) as c:
+        yield c

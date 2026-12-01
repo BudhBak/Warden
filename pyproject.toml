@@ -41,6 +41,7 @@ ignore = ["S101", "S603", "S607", "RUF001", "RUF002", "RUF003"]
 
 [tool.mypy]
 python_version = "3.12"
+platform = "linux"  # deployment target: Fly.io kernel + Linux sandboxes
 strict = true
 ignore_missing_imports = true
 exclude = ["tests/fixtures/"]

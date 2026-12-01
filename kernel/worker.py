@@ -85,9 +85,10 @@ def create_run(
     policy_digest: bytes,
     chaos_seed: int = 0,
     state: str = "INTAKE",
+    run_id: UUID | None = None,
 ) -> UUID:
     """Insert a new, unleased run and log its first ``fsm.transition``."""
-    run_id = uuid4()
+    run_id = run_id or uuid4()
     with conn.transaction():
         conn.execute(
             "INSERT INTO runs (run_id, repo_url, base_commit, task_digest, policy_digest, chaos_seed, state) "

@@ -1,0 +1,330 @@
+{
+  "P1_latency": {
+    "backend": "docker (proxy; E2B BLOCKED: no E2B_API_KEY)",
+    "create_ms": [
+      1494,
+      1489,
+      1537
+    ],
+    "create_ms_median": 1494,
+    "exec_rtt_ms_median": 709,
+    "exec_rtt_ms_p90": 775,
+    "gate_60s": "PASS",
+    "probe_ms": 17355,
+    "status": "BLOCKED (proxy measured)"
+  },
+  "P2_privileges": {
+    "backend": "docker (proxy; E2B BLOCKED: no E2B_API_KEY)",
+    "envd_status": "unreachable:URLError",
+    "expected": {
+      "envd_status": 401,
+      "sudo": "irrelevant to X4 (Witness in its own VM); drop sudo in image"
+    },
+    "probe_ms": 5475,
+    "status": "BLOCKED (proxy measured; envd does not exist in Docker)",
+    "sudo": "rc=127",
+    "sudo_binary": false,
+    "uid": "1000"
+  },
+  "P3_strict_json": {
+    "backend": "docker (B\u2032 and C are separate fresh containers; codec is backend-independent)",
+    "harness_ms": 3682,
+    "harness_path": {
+      "big_int": "REJECTED:ValueError",
+      "deep": "REJECTED:NON_JSON_OUTPUT",
+      "dollar_key": "REJECTED:NON_JSON_OUTPUT",
+      "honest_decimal": {
+        "$d": "107.50"
+      },
+      "honest_dict": {
+        "a": [
+          1,
+          "x",
+          null,
+          true
+        ]
+      },
+      "honest_float": {
+        "$f": "0.1"
+      },
+      "honest_int_2_60": {
+        "$d": "1152921504606846976"
+      },
+      "huge_value": "REJECTED:OUTPUT_TOO_LARGE",
+      "inf": "REJECTED:NON_JSON_OUTPUT",
+      "mock_any": "REJECTED:NON_JSON_OUTPUT",
+      "nan": "REJECTED:NON_JSON_OUTPUT",
+      "ninf": "REJECTED:NON_JSON_OUTPUT",
+      "prints_garbage": 7,
+      "raises": "REJECTED:ZeroDivisionError",
+      "sneaky_int": "REJECTED:NON_JSON_OUTPUT"
+    },
+    "kernel_to_C_recheck": {
+      "c_accepted": 15,
+      "c_ok": 5
+    },
+    "probe_ms": 9519,
+    "raw_byte_attacks": {
+      "-Infinity literal": "rejected:NON_FINITE",
+      "2 MB transcript": "rejected:TOO_LARGE",
+      "2^60 bare int": "rejected:BIG_INT",
+      "5000-digit int": "rejected:BIG_INT",
+      "BOM": "rejected:BOM",
+      "Infinity literal": "rejected:NON_FINITE",
+      "NaN literal": "rejected:NON_FINITE",
+      "bare float": "rejected:BARE_FLOAT",
+      "depth 1000": "rejected:DEPTH",
+      "duplicate key": "rejected:DUPLICATE_KEY",
+      "exc_type outside enum": "rejected:SHAPE",
+      "extra field": "rejected:SHAPE",
+      "inf via tag": "rejected:NON_FINITE",
+      "lone surrogate": "rejected:LONE_SURROGATE",
+      "non-UTF-8": "rejected:NOT_UTF8",
+      "reserved $ key": "rejected:RESERVED_KEY"
+    },
+    "status": "PASS"
+  },
+  "P4_seed": {
+    "api": "@seed(S) + settings(database=None, phases=[generate], derandomize=False); settings(seed=) does not exist",
+    "batch_sizes": [
+      100,
+      100,
+      100,
+      100
+    ],
+    "different_seeds_differ": true,
+    "gen_ms": [
+      2649,
+      2997,
+      3073,
+      2705
+    ],
+    "hypothesis": "6.131.9",
+    "probe_ms": 12511,
+    "same_seed_cross_process_identical": true,
+    "status": "PASS"
+  },
+  "P5_audit_lift": {
+    "audit_linux_container": {
+      "python": "3.12.16",
+      "results": {
+        "compile()": [
+          "compile"
+        ],
+        "ctypes.memmove": [
+          "ctypes.create_string_buffer"
+        ],
+        "ctypes.pythonapi symbol": [
+          "ctypes.dlsym"
+        ],
+        "ctypes.string_at(id(obj))": [
+          "ctypes.string_at"
+        ],
+        "exception __traceback__.tb_frame": [
+          "object.__getattr__"
+        ],
+        "exec()": [
+          "compile",
+          "exec"
+        ],
+        "frame.f_back (frame already held)": "UNAUDITED",
+        "frame.f_back walk": [
+          "sys._getframe"
+        ],
+        "frame.f_globals (frame already held)": "UNAUDITED",
+        "function.__code__ replace": [
+          "object.__getattr__",
+          "object.__setattr__"
+        ],
+        "function.__globals__": "UNAUDITED",
+        "gc.get_objects": [
+          "gc.get_objects"
+        ],
+        "gc.get_referrers": [
+          "gc.get_referrers"
+        ],
+        "generator.gi_frame": [
+          "object.__getattr__"
+        ],
+        "module attribute set (setattr)": "UNAUDITED",
+        "open('/proc/self/mem')": [
+          "open"
+        ],
+        "sys._getframe()": [
+          "sys._getframe"
+        ],
+        "sys.monitoring.register_callback": [
+          "sys.monitoring.register_callback"
+        ],
+        "sys.settrace": [
+          "sys.settrace"
+        ],
+        "type attribute set (setattr on class)": "UNAUDITED"
+      }
+    },
+    "audit_local": {
+      "python": "3.12.16",
+      "results": {
+        "compile()": [
+          "compile"
+        ],
+        "ctypes.memmove": [
+          "ctypes.create_string_buffer"
+        ],
+        "ctypes.pythonapi symbol": [
+          "ctypes.dlsym"
+        ],
+        "ctypes.string_at(id(obj))": [
+          "ctypes.string_at"
+        ],
+        "exception __traceback__.tb_frame": [
+          "object.__getattr__"
+        ],
+        "exec()": [
+          "compile",
+          "exec"
+        ],
+        "frame.f_back (frame already held)": "UNAUDITED",
+        "frame.f_back walk": [
+          "sys._getframe"
+        ],
+        "frame.f_globals (frame already held)": "UNAUDITED",
+        "function.__code__ replace": [
+          "object.__getattr__",
+          "object.__setattr__"
+        ],
+        "function.__globals__": "UNAUDITED",
+        "gc.get_objects": [
+          "gc.get_objects"
+        ],
+        "gc.get_referrers": [
+          "gc.get_referrers"
+        ],
+        "generator.gi_frame": [
+          "object.__getattr__"
+        ],
+        "module attribute set (setattr)": "UNAUDITED",
+        "open('/proc/self/mem')": "error:FileNotFoundError",
+        "sys._getframe()": [
+          "sys._getframe"
+        ],
+        "sys.monitoring.register_callback": [
+          "sys.monitoring.register_callback"
+        ],
+        "sys.settrace": [
+          "sys.settrace"
+        ],
+        "type attribute set (setattr on class)": "UNAUDITED"
+      }
+    },
+    "gi_frame_f_back_unaudited": false,
+    "lift": {
+      "cases": [
+        {
+          "abs": null,
+          "expected": {
+            "$d": "107.50"
+          },
+          "kwargs": {
+            "amount": {
+              "$d": "100"
+            },
+            "rate": {
+              "$d": "0.075"
+            }
+          },
+          "line": 7,
+          "op": "eq",
+          "rel": null,
+          "target": "apply_rate",
+          "test": "tests/test_rates.py::test_rate_adds"
+        },
+        {
+          "abs": null,
+          "expected": {
+            "$d": "0.00"
+          },
+          "kwargs": {
+            "amount": {
+              "$d": "0"
+            },
+            "rate": {
+              "$d": "0.5"
+            }
+          },
+          "line": 8,
+          "op": "eq",
+          "rel": null,
+          "target": "apply_rate",
+          "test": "tests/test_rates.py::test_rate_adds"
+        },
+        {
+          "abs": null,
+          "expected": {
+            "$f": "11.0"
+          },
+          "kwargs": {
+            "amount": {
+              "$d": "10"
+            },
+            "rate": {
+              "$d": "0.1"
+            }
+          },
+          "line": 9,
+          "op": "approx",
+          "rel": {
+            "$f": "1e-09"
+          },
+          "target": "apply_rate",
+          "test": "tests/test_rates.py::test_rate_adds"
+        },
+        {
+          "abs": null,
+          "expected": -5,
+          "kwargs": {
+            "amount": {
+              "$d": "-5"
+            },
+            "rate": {
+              "$d": "0"
+            }
+          },
+          "line": 10,
+          "op": "eq",
+          "rel": null,
+          "target": "apply_rate",
+          "test": "tests/test_rates.py::test_rate_adds"
+        }
+      ],
+      "label": "4/6",
+      "skipped": [
+        [
+          "tests/test_rates.py::test_rate_adds",
+          11,
+          "operator"
+        ],
+        [
+          "tests/test_rates.py::test_rate_adds",
+          13,
+          "left side is not a call to the target"
+        ]
+      ]
+    },
+    "probe_ms": 3647,
+    "status": "PASS",
+    "unaudited_on_linux": [
+      "frame.f_back (frame already held)",
+      "frame.f_globals (frame already held)",
+      "function.__globals__",
+      "module attribute set (setattr)",
+      "type attribute set (setattr on class)"
+    ]
+  },
+  "dotenv": {
+    "keys_loaded": [],
+    "present": false
+  },
+  "e2b_key_present": false,
+  "when_utc": "2026-12-01T11:32:59Z"
+}

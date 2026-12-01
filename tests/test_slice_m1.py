@@ -14,19 +14,14 @@ from __future__ import annotations
 import base64
 import os
 import subprocess
-import uuid
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 import pytest
-from psycopg import sql
-from psycopg.conninfo import make_conninfo
 
 from kernel import events
 from kernel.db.conn import Conn, connect
-from kernel.db.migrate import migrate
 from kernel.driver import Kernel, PhaseUnavailable, StepCtx, TaskSpec
 from kernel.fsm import CLAIMABLE_STATES, Ev, State
 from kernel.worker import claim, get_run
@@ -36,27 +31,8 @@ pytestmark = pytest.mark.db
 
 
 @pytest.fixture
-def fresh_db(server_admin_dsn: str) -> Iterator[WardenDB]:
-    """A database of its own: ``claim`` takes the oldest claimable run, so runs left behind by other
-    tests in the shared session database would be picked first."""
-    name = f"warden_slice_{uuid.uuid4().hex[:12]}"
-    password = os.environ.get("WARDEN_TEST_APP_PASSWORD", "warden-app-test-pw")  # roles are cluster-global
-    with connect(server_admin_dsn, autocommit=True, retries=2) as c:
-        c.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
-    try:
-        migrate(make_conninfo(server_admin_dsn, dbname=name), password)
-        yield WardenDB(name=name, admin_dsn=make_conninfo(server_admin_dsn, dbname=name),
-                       app_dsn=make_conninfo(server_admin_dsn, dbname=name, user="warden_app", password=password),
-                       app_password=password)
-    finally:
-        with connect(server_admin_dsn, autocommit=True, retries=2) as c:
-            c.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name)))
-
-
-@pytest.fixture
-def app_conn(fresh_db: WardenDB) -> Iterator[Conn]:
-    with connect(fresh_db.app_dsn, autocommit=True) as c:
-        yield c
+def app_conn(fresh_conn: Conn) -> Conn:
+    return fresh_conn
 
 
 def git(cwd: Path, *args: str) -> bytes:
