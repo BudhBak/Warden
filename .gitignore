@@ -12,3 +12,8 @@ build/
 .coverage
 secrets/
 .hypothesis/
+node_modules/
+.next/
+web/out/
+*.tsbuildinfo
+next-env.d.ts

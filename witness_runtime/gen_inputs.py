@@ -68,6 +68,8 @@ def main(argv: list[str]) -> int:
     ``inputs`` strategy is used. The output is canonical JSON, so the same seed gives identical bytes in every
     process.
     """
+    if len(argv) == 4 and argv[1] == "--await":
+        return _await_main(argv)
     if len(argv) != 4:
         sys.stderr.write("usage: gen_inputs <holdout.py> <seed> <n>\n")
         return EXIT_BAD_INPUT
@@ -86,6 +88,22 @@ def main(argv: list[str]) -> int:
         return EXIT_BAD_INPUT
     sys.stdout.write(dumps(batch).decode() + "\n")
     return 0
+
+
+def _await_main(argv: list[str]) -> int:
+    """``--await <jobdir> <timeout_s>`` (warm witness): started by the warm pool when C is created, with
+    Hypothesis already imported (module top). Waits for ``<jobdir>/ready`` (uploaded after ``holdout.py`` and
+    ``args.json``), then behaves exactly like ``gen_inputs <jobdir>/holdout.py <seed> <n>``."""
+    import json
+    import time
+
+    job, deadline = Path(argv[2]), time.monotonic() + float(argv[3])
+    while not (job / "ready").exists():
+        if time.monotonic() > deadline:
+            return EXIT_BAD_INPUT
+        time.sleep(0.01)
+    args = json.loads((job / "args.json").read_text(encoding="utf-8"))
+    return main([argv[0], str(job / "holdout.py"), str(int(args["seed"])), str(int(args["n"]))])
 
 
 if __name__ == "__main__":

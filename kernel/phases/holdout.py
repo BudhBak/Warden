@@ -33,13 +33,21 @@ from typing import Any, Literal, Protocol
 from kernel.cert import jcs
 from kernel.llm.providers import LLMRequest, LLMResponse, Message
 from kernel.phases.lift import LiftedCase, target_params
-from kernel.sandboxes.base import ImageRef, Phase, Sandbox, SandboxProvider
+from kernel.sandboxes.base import ImageRef, Phase, Sandbox, SandboxError, SandboxProvider
 from witness_runtime import allowlist
 from witness_runtime.strictjson import MAX_TOTAL_BYTES, StrictJSONError, dumps, loads, parse_outputs
 
 HARNESS_PATH = Path(__file__).resolve().parents[2] / "sandbox_runtime" / "sut_harness.py"
-PYTHON = ("python", "-B", "-s", "-P")  # -P: no script-dir on sys.path. No -I: it would ignore PYTHONHASHSEED.
 SANDBOX_ENV = {"PYTHONHASHSEED": "0", "PYTHONDONTWRITEBYTECODE": "1"}
+# ``env -i`` + a fixed allowlist (threat matrix #5): processes in B' and C see exactly these variables, never the
+# image's inherited ones (HOSTNAME, PYTHON_VERSION, GPG_KEY, ...), so agent code in B' cannot fingerprint the
+# Witness harness through its environment, and C is never steered by one.
+SCRUBBED_ENV: tuple[str, ...] = (
+    "PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/nonexistent", "LANG=C.UTF-8",
+    *(f"{k}={v}" for k, v in SANDBOX_ENV.items()),
+)
+# -P: no script-dir on sys.path. No -I: it would ignore PYTHONHASHSEED.
+PYTHON = ("env", "-i", *SCRUBBED_ENV, "python", "-B", "-s", "-P")
 FORGER_VENDOR_HINT = "groq/openai/gpt-oss-120b"
 HARD_FAIL_EXC = frozenset({"TIMEOUT", "NON_JSON_OUTPUT", "OUTPUT_TOO_LARGE"})
 MAX_FORGE_ISSUE_CHARS = 8000
@@ -438,13 +446,34 @@ def upload_holdout(sb: Sandbox, source: bytes) -> None:
     sb.upload_tree({"holdout.py": source}, "/w/job")
 
 
+GEN_JOB_DIR = "/w/gen"
+GEN_AWAIT_S = 1800
+# The warm pool starts this in every pooled C: an interpreter with Hypothesis imported, waiting for one job.
+GEN_SERVER_ARGV: tuple[str, ...] = (*PYTHON, "-m", "witness_runtime.gen_inputs", "--await", GEN_JOB_DIR,
+                                    str(GEN_AWAIT_S))
+
+
 def c_generate(sb: Sandbox, holdout: Holdout, seed: int, n: int) -> list[dict[str, Any]]:
-    """Run ``gen_inputs`` in C. Returns the tagged kwargs dicts. Raises ``PlumbingError``."""
-    upload_holdout(sb, holdout.source)
-    res = sb.run(
-        [*PYTHON, "-m", "witness_runtime.gen_inputs", "/w/job/holdout.py", str(seed), str(n)],
-        env=SANDBOX_ENV, timeout_s=90, max_output=2 * MAX_TOTAL_BYTES,
-    )
+    """Run ``gen_inputs`` in C. Returns the tagged kwargs dicts. Raises ``PlumbingError``.
+
+    A pooled C with a pre-started generator (``sb.prestarted``) gets the job through files; the result is the
+    same bytes the cold path produces (same holdout, seed and n; Hypothesis was merely imported earlier)."""
+    pending = getattr(sb, "prestarted", None)
+    if pending is not None:
+        sb.upload_tree({"holdout.py": holdout.source, "args.json": dumps({"seed": seed, "n": n})}, GEN_JOB_DIR)
+        sb.upload_tree({"ready": b""}, GEN_JOB_DIR)
+        try:
+            res = pending.result(timeout=120)
+        except Exception as exc:
+            if isinstance(exc, SandboxError):
+                raise
+            raise PlumbingError("gen_failed") from exc
+    else:
+        upload_holdout(sb, holdout.source)
+        res = sb.run(
+            [*PYTHON, "-m", "witness_runtime.gen_inputs", "/w/job/holdout.py", str(seed), str(n)],
+            env=SANDBOX_ENV, timeout_s=90, max_output=2 * MAX_TOTAL_BYTES,
+        )
     if res.timed_out:
         raise PlumbingError("gen_timeout")
     if res.exit_code != 0:
@@ -487,6 +516,61 @@ def c_evaluate(
         raise PlumbingError("eval_bad_shape")
     assert isinstance(out, dict)
     return out
+
+
+class PrewarmedEval:
+    """Warm witness: ``evaluate --await`` starts in a fresh C (holdout, inputs and lifted cases uploaded, Hypothesis
+    imported) while B' runs; ``finish`` uploads the outputs, then the ready marker, and collects the result.
+    The checks are the same as ``c_evaluate``'s; only the interpreter start-up overlaps the SUT stage."""
+
+    def __init__(self, sb: Sandbox, holdout_source: bytes, key: str, lifted: list[dict[str, Any]], *,
+                 timeout_s: int = 120) -> None:
+        import threading
+
+        self.sb, self.n_inputs, self.n_lifted = sb, 0, len(lifted)
+        self.dest = f"/w/ev/{key}"
+        upload_holdout(sb, holdout_source)
+        sb.upload_tree({"lifted.json": dumps(lifted)}, self.dest)
+        self._res: list[Any] = []
+        argv = [*PYTHON, "-m", "witness_runtime.evaluate", "--await", f"{self.dest}/out/ready", str(timeout_s),
+                "/w/job/holdout.py", f"{self.dest}/out/inputs.json", f"{self.dest}/out/outputs.jsonl",
+                f"{self.dest}/lifted.json"]
+
+        def go() -> None:
+            try:
+                self._res.append(sb.run(argv, env=SANDBOX_ENV, timeout_s=timeout_s + 30,
+                                        max_output=2 * MAX_TOTAL_BYTES))
+            except Exception as exc:  # surfaced in finish()
+                self._res.append(exc)
+
+        self._thread = threading.Thread(target=go, name="warden-eval", daemon=True)
+        self._thread.start()
+
+    def finish(self, inputs: list[Any], outputs_raw: bytes) -> dict[str, Any]:
+        self.n_inputs = len(inputs)
+        self.sb.upload_tree({"inputs.json": dumps(inputs), "outputs.jsonl": outputs_raw}, f"{self.dest}/out")
+        self.sb.upload_tree({"ready": b""}, f"{self.dest}/out")  # strictly after the outputs are complete
+        return self._collect()
+
+    def _collect(self) -> dict[str, Any]:
+        self._thread.join()
+        res = self._res[0]
+        if isinstance(res, SandboxError):
+            raise res
+        if isinstance(res, BaseException):
+            raise PlumbingError("eval_failed") from res
+        if res.timed_out:
+            raise PlumbingError("eval_timeout")
+        if res.exit_code != 0:
+            raise PlumbingError("eval_failed")
+        try:
+            out = loads(res.stdout)
+        except StrictJSONError as exc:
+            raise PlumbingError(f"eval_output_{exc.code}") from exc
+        if not _eval_shape_ok(out, self.n_inputs, self.n_lifted):
+            raise PlumbingError("eval_bad_shape")
+        assert isinstance(out, dict)
+        return out
 
 
 def c_evaluate_many(sb: Sandbox, key: str, inputs: list[Any], outputs: list[bytes]) -> list[dict[str, Any]]:

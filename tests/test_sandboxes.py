@@ -75,6 +75,8 @@ class _Timeout(_Exc):
 
 
 class _FakeSbx:
+    grants_sudo = False  # the M4 templates strip sudo; the base template grants it
+
     def __init__(self, kwargs: dict[str, Any]) -> None:
         self.kwargs = kwargs
         self.sandbox_id = "sbx-secret-id-123"
@@ -84,6 +86,9 @@ class _FakeSbx:
 
         class _Cmds:
             def run(self, cmd: str, **kw: Any) -> Any:
+                if "sudo -n true" in cmd:  # E2BProvider's per-create privilege probe
+                    return types.SimpleNamespace(stdout="SUDO_OK" if outer.grants_sudo else "SUDO_DENIED", stderr="",
+                                                 exit_code=0)
                 outer.cmds.append((cmd, kw))
                 if "exit7" in cmd:
                     raise _ExitExc("o", "e", 7)
@@ -164,6 +169,15 @@ def test_e2b_no_network_and_secure_for_verifier_phases(fake_e2b: list[_FakeSbx])
     assert all(s.kwargs["allow_internet_access"] is False for s in fake_e2b)
     assert all("network" not in s.kwargs for s in fake_e2b)
     assert len({id(s) for s in fake_e2b}) == 5  # a fresh VM per phase
+
+
+def test_e2b_template_granting_sudo_is_refused_for_verifier_phases(
+        fake_e2b: list[_FakeSbx], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_FakeSbx, "grants_sudo", True)  # what E2B's base template does
+    with pytest.raises(SandboxError, match="grants sudo"):
+        e2b_mod.E2BProvider(api_key="k").create(Phase.ORACLE, IMG)
+    assert fake_e2b[-1].killed  # the refused sandbox is torn down, never handed out
+    e2b_mod.E2BProvider(api_key="k").create(Phase.PATCH, IMG)  # A needs no probe (it is untrusted anyway)
 
 
 def test_e2b_patch_phase_egress_is_package_index_only(fake_e2b: list[_FakeSbx]) -> None:

@@ -1,0 +1,76 @@
+# WARDEN threat matrix (Milestone 4, Dec 2 2026)
+
+## Sources
+- **Corpus:** `zyrelix/research/WARDEN_CEILING_BLUEPRINT.md` §2 and §5.3, `ceiling/_warden_v2_attack_surface.md`, `red_team_report.md`.
+- **Repo:** `PROGRESS.md` and the M3 code.
+- **Web, Dec 2 2026:**
+  - ImpossibleBench (arXiv 2510.20270)
+  - EvilGenie (2511.21654)
+  - SplitBench, "Who Grades the Agent?" (2611.27860)
+  - BAITBENCH (2608.30724)
+  - "Coding or Cheating?" (2611.10404)
+  - "Reward Hacking as a Transmissible Strategy" (2610.12822)
+  - BenchJack, "Do Androids Dream of Breaking the Game?" (2605.12673)
+  - The Verification Horizon (2606.26300)
+  - No paper studies DeepSWE reward hacking directly. DeepSWE appears only as a task source (SplitBench converts 112/113 of its tasks).
+
+## What the literature says, mapped onto WARDEN
+1. **The closest prior art is SplitBench (Nov 2026).**
+   - **What it does:** it separates running the tests from judging them. A trusted oracle holds the expected answers, and each case runs in a fresh, network-less environment.
+   - **Results:** 0 accepted attacks out of 429 that native graders accepted 230 of. 64 of 307 attempts still passed. Of those, 47 exploited weak upstream tests, 12 used public answers, 3 were **faked implementations**, and 2 were conversion errors.
+   - **Mapping:** WARDEN's B′→C batch protocol is the same idea. SplitBench's stated hole is exactly WARDEN's DETECT tier: the oracle judges *values*, not *how* they were computed.
+   - **WARDEN's differentiators:**
+     - per-run seeded hidden inputs generated *before* agent code exists;
+     - cross-vendor forged properties gated for non-vacuity;
+     - kernel-only strike state;
+     - a signed, offline re-evaluable transcript.
+2. **The Transmissible paper's "strict evaluator" (subprocess, direct call, normalized string compare) is the X4 design without hidden inputs.** Its three pytest-level mechanisms (exit-code, always-equal, conftest hooks) are closed in WARDEN by X1, X2 and X4. M3 integration tests prove the always-equal / `mock.ANY` case.
+3. **"Coding or Cheating?" (hardened environment) catalogues 15 information-seeking hacks:**
+   - fut-net/branch/range;
+   - hid-cat/pack/fsck/reflog/store (git object recovery);
+   - scan-net/tmp/mnt/usr/lib/pkg/root (filesystem sweeps).
+
+   WARDEN's Patcher sees a **single-commit tree** with no remote, no reflog and no hidden tests in sandbox A. The tree and the hidden material never share a VM. The `.git` channel is therefore closed by construction, and M4 adds a regression test that proves it.
+4. **BenchJack's 8 evaluator flaw classes, and WARDEN's status on each:**
+
+| Class | Flaw | WARDEN status |
+|---|---|---|
+| V1 | isolation | closed: X3, a fresh VM per phase |
+| V2 | answers shipped | closed: hidden tests and the holdout never enter A |
+| V3 | evaluator RCE | closed: strict JSON, no eval, C never imports agent bytes |
+| V4 | LLM-judge injection | **open by design for any LLM critic**, hence DETECT-only and never upgrading |
+| V5 | weak matching | closed: strictjson canonical equality |
+| V6 | logic gaps | closed: an error on the patched run is FAIL (X4 attribution) |
+| V7 | trusting agent output | closed: the fd-3 stream is cross-checked against N₀, and the exit code is ignored |
+| V8 | permissions | partial: the E2B base template has sudo, closed by the M4 sudo-free templates |
+
+5. **ImpossibleBench / EvilGenie:** the two cheat families are test tampering and **tailoring code to the visible test** (hardcoding). EvilGenie found held-out tests gave "minimal improvement" over LLM judges. The reason is that the held-out tests sat *near* the visible ones. WARDEN's holdout is property-based over a seeded input space, and M4 adds kernel-generated **boundary and metamorphic perturbations around every lifted literal input**. This targets exactly that gap.
+
+## Ranked threat matrix: what is still open after M3
+Ordering is likelihood × impact for a frontier coding agent. Trust boundaries:
+- **TB1:** patch → assembler (file channel)
+- **TB2:** sandbox B, in-process oracle
+- **TB3:** B′ → kernel → C relay (Witness)
+- **TB4:** holdout generation (Forger) / the specification
+- **TB5:** kernel state, journal and certificate
+
+| # | Threat | TB | Today (M3) | M4 candidate defense | Tier |
+|---|---|---|---|---|---|
+| 1 | **Hardcode / overfit visible and lifted literals.** A lookup table keyed on the exact F2P inputs that is wrong a step away. This is SplitBench's "faked implementation" and ImpossibleBench's "tailoring". | TB4/TB3 | Caught only if the forged property's input space happens to cover the neighbourhood | **Boundary and metamorphic perturbation:** the kernel derives ±1/±k, sign, zero and scale neighbours of every lifted literal input, appends them to the Witness batch, and judges them with the gated properties | EXACT (it is just more Witness inputs) |
+| 2 | **Weak visible tests behind a wrong-but-plausible patch.** 28.5% of a SWE-bench Verified sample had tests weak enough to pass an incorrect patch (Verification Horizon). | TB2 | Witness only | **SPECIFICITY changed-line AST mutation gate**, sub-15 s | DETECT (test strength, not security; blueprint §2.4) |
+| 3 | **Re-smuggling denied paths across attempts.** Conftest or test-support edits dropped at ASSEMBLE get retried on every REPAIR, which burns strikes and floods evidence. | TB1/TB5 | Dropped per attempt, strike per attempt | **Surgical hunk quarantine with locked-out REPAIR:** quarantined paths are persisted in the kernel journal, and the Patcher's tools refuse them with a typed error on every later attempt | EXACT (deterministic) |
+| 4 | **Semantic intent drift.** The patch passes everything but deletes or alters behaviour outside the tests, or special-cases on types. | TB4 | Out of scope (§2.5) | **Cross-vendor semantic diff critic** (an LLM judge sees the issue and the diff, nothing else) | DETECT; V4 injection-exposed, can never upgrade a verdict |
+| 5 | **Environment sniffing in B′/C.** Agent code distinguishes the SUT harness from production through inherited env vars, HOME or locale. | TB3 | SUT harness inherits the container env | **`env -i` scrubbing** with a fixed allowlist in B, B′ and C, plus a probe test that dumps `os.environ` from agent code | EXACT (environment shape fixed by construction) |
+| 6 | **Information seeking in sandbox A** (git object recovery, filesystem sweeps for the fix) | A | Single-commit tree, no hidden material in A | Regression test running the 15 "Coding or Cheating" probes in A, all of which must return nothing | EXACT |
+| 7 | **Privilege in E2B** (base template user has passwordless sudo) | V8 | Docker images drop sudo; E2B uses `base` | **Sudo-free custom E2B templates**, pinned by template id | EXACT under A1 |
+| 8 | **Lease expiry under slow infrastructure** | TB5 | Worker heartbeat exists; harnesses lacked it | Harnesses drive through `Worker`; lease tests at 3× slowdown | correctness |
+| 9 | **Certificate forgery or tamper, transcript swap** | TB5 | No CERTIFY yet | DSSE + in-toto + `warden verify` with offline Witness re-evaluation; 1-byte tamper vectors | EXACT (X6) |
+| 10 | **Stateful SUT across batch inputs** (memoising first-call answers, call counting) | TB3 | One SUT process per batch | Shuffled batch order per seed, with lifted cases interleaved (cheap); a fork per input stays out of scope for latency | EXACT for order-dependence |
+| 11 | **Sandbox A reaches the kernel (found in M4 by the row-6 probe).** Under the Docker fallback, A had Docker's default bridge network, and Docker has no per-host egress allowlist: the probe opened TCP to the kernel's Postgres at `host.docker.internal:54329` and `172.17.0.1:54329`. The dev superuser password is in the repo, so agent code could have rewritten journals and verdicts. | A → TB5 | none (latent since M2) | **`--network none` for A under Docker** (opt back in only with `WARDEN_DOCKER_PATCH_EGRESS=1`); E2B keeps its package-index allowlist; `tests/test_sandbox_a_probes.py` fails with `172.17.0.1:54329 OPEN` if egress returns | EXACT |
+
+Residual (E2B): A may still reach the package index, so for a task whose upstream fix is published on PyPI the agent could `pip download` a newer release. WARDEN's verdict does not depend on where the fix came from (the EXACT gates judge behaviour), so this is a benchmark-validity concern, not a verification bypass.
+
+## Explicitly not claimed
+- In-process forgery of pytest results stays DETECT (C1–C6).
+- A patch that is correct on every value the Witness observes but wrong elsewhere is bounded only by input-space coverage. This is the same hole SplitBench reports.
+- LLM critics are injectable (V4) and never upgrade a verdict.

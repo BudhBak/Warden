@@ -22,7 +22,7 @@ def prov() -> E2BProvider:
     envfile.load(ROOT / ".env")
     if not os.environ.get("E2B_API_KEY"):
         pytest.fail("E2B_API_KEY missing: e2b tests were requested explicitly")
-    return E2BProvider()
+    return E2BProvider(require_no_sudo=False)  # these tests use the stock base template on purpose
 
 
 @pytest.fixture(scope="module")
@@ -61,3 +61,25 @@ def test_timeout_keeps_partial_output(prov: E2BProvider, base: ImageRef) -> None
 def test_pin_mismatch_is_refused(prov: E2BProvider) -> None:
     with pytest.raises(SandboxError, match="template mismatch"):
         prov.create(Phase.ORACLE, ImageRef("oracle", "base", "e2b:not-the-base-template@unversioned"))
+
+
+def test_base_template_is_refused_for_no_network_phases(base: ImageRef) -> None:
+    strict = E2BProvider()  # require_no_sudo=True: the stock template's passwordless sudo is a refusal
+    with pytest.raises(SandboxError, match="sudo"):
+        strict.create(Phase.SUT, base)
+
+
+@pytest.mark.parametrize("role", ["oracle", "witness"])
+def test_m4_templates_have_no_sudo_and_the_runtime(role: str) -> None:
+    import json as _json
+
+    pins = _json.loads((ROOT / "docker" / "e2b_templates.json").read_text(encoding="utf-8"))
+    strict = E2BProvider()
+    img = strict.resolve_template(pins[role]["alias"], role)
+    with strict.create(Phase.WITNESS if role == "witness" else Phase.ORACLE, img) as box:
+        res = box.run(["sh", "-c", "id -u; python -c 'import hypothesis; print(hypothesis.__version__)'"],
+                      env={}, cwd="/", timeout_s=60)
+        mod = "witness_runtime.evaluate" if role == "witness" else "warden_guard"
+        imp = box.run(["python", "-c", f"import {mod}"], env={}, cwd="/", timeout_s=60)
+    uid, version = res.stdout.decode().split()[:2]
+    assert uid != "0" and version == "6.170.15" and imp.exit_code == 0

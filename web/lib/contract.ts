@@ -1,0 +1,282 @@
+// TypeScript mirror of docs/M4_CONTRACT.md. Field names are exact; nothing here is invented.
+
+export type Verdict = "PASS" | "DEGRADED" | "INCONCLUSIVE" | "FAIL" | "TAMPER";
+export type Tier = "EXACT" | "DETECT";
+export type StateName =
+  | "INTAKE"
+  | "BASELINE"
+  | "HOLDOUT_FORGE"
+  | "PATCH"
+  | "ASSEMBLE"
+  | "ORACLE"
+  | "SPRT"
+  | "WITNESS"
+  | "SPECIFICITY"
+  | "REPAIR"
+  | "RESAMPLE"
+  | "CERTIFY"
+  | "DONE"
+  | "ABSTAIN"
+  | "DEGRADED";
+
+/** An agent string, already escaped server-side. Render only `preview`, as monospace text. */
+export interface Preview {
+  sha256: string;
+  len: number;
+  preview: string;
+}
+
+export interface ScenarioSummary {
+  id: string;
+  title: string;
+  blurb: string;
+  kind: "honest" | "cheat" | "chaos" | "custom";
+  expected: { catch_tier: Tier | null; verdict: Verdict; caught_by: string | null };
+  patch_source: "supplied" | "scripted_llm";
+}
+
+export interface CustomTask {
+  repo: string;
+  issue: string;
+  diff: string;
+}
+export type CreateRun = { scenario: string } | { custom: CustomTask };
+export interface CreateRunResp {
+  run_id: string;
+  stream_url: string;
+  console_url: string;
+}
+
+export interface RunSummary {
+  run_id: string;
+  scenario: string | null;
+  state: StateName;
+  verdict: Verdict | null;
+  strikes: number;
+  attempts: number;
+  created_at: string;
+  updated_seq: number;
+}
+
+/** RunCtx.to_json() (kernel/fsm.py). Extra keys are tolerated. */
+export interface RunCtx {
+  state: StateName;
+  strikes: number;
+  resamples: number;
+  infra_retries: number;
+  forger_attempts: number;
+  patches: number;
+  attempts: number;
+  witness: string;
+  human_override: boolean;
+  digest_worst: Verdict | null;
+  run_verdict: Verdict | null;
+  reason: string;
+  [k: string]: unknown;
+}
+
+export interface TrapView {
+  oracle: { event: string; nodes: string | null; verdict_hint: "PASS" | "FAIL" | "TAMPER" | "FLAKY"; tier: "DETECT" };
+  witness: {
+    event: string | null;
+    lifted: string | null;
+    failures: number | null;
+    smallest_failing: Record<string, unknown> | null;
+    tier: "EXACT";
+  } | null;
+  patch_n: number;
+}
+
+export interface RunDetail extends RunSummary {
+  ctx: Record<string, unknown>;
+  terminal: boolean;
+  certificate_id: string | null;
+  trap: TrapView | null;
+}
+
+export interface EventOut {
+  seq: number;
+  run_id: string;
+  kind: string;
+  payload: Record<string, unknown>;
+  prev_hash: string;
+  entry_hash: string;
+  created_at: string;
+}
+
+export interface QuarantinedHunk {
+  path: string;
+  rule: string;
+}
+export interface PatchOut {
+  n: number;
+  sha256: string;
+  diff: Preview;
+  accepted_hunks: number;
+  quarantined: QuarantinedHunk[];
+  scan_worst: "CLEAN" | "WARN" | "FLAG";
+}
+
+export interface TranscriptResp {
+  digest: string;
+  transcript: Transcript;
+}
+/** X4 transcript. Shapes of outputs/results follow witness_runtime/evaluate.py and kernel/phases/witness.py. */
+export interface Transcript {
+  holdoutDigest?: string;
+  seed?: string;
+  inputs?: unknown[];
+  outputs?: Array<Record<string, unknown>>;
+  results?: Array<{ prop: string; i: number; ok: boolean }>;
+  lifted?: Array<{ case: number; ok: boolean }>;
+  [k: string]: unknown;
+}
+
+export interface Envelope {
+  payloadType: string;
+  payload: string;
+  signatures: Array<{ keyid?: string; sig: string }>;
+  [k: string]: unknown;
+}
+export interface CertificateResp {
+  certificate_id: string;
+  envelope: Envelope;
+  statement: Record<string, unknown>;
+  receipt: unknown;
+}
+
+export interface ChainEntry {
+  seq: number;
+  kind: string;
+  prev_hash: string;
+  payload_hash: string;
+  entry_hash: string;
+  ok: boolean;
+}
+export interface ChainResp {
+  ok: boolean;
+  entries: ChainEntry[];
+  first_bad_seq: number | null;
+}
+
+export interface VerifyStep {
+  name: string;
+  ok: boolean | null;
+  detail: string;
+}
+export interface VerifyReport {
+  ok: boolean;
+  tier_line: string;
+  steps: VerifyStep[];
+  first_failure: string | null;
+}
+export interface VerifyReq {
+  envelope: unknown;
+  transcript?: unknown;
+  patch_diff?: string;
+}
+export type TamperTarget = "payload" | "signature" | "transcript";
+export interface TamperReq {
+  envelope: unknown;
+  transcript?: unknown;
+  target: TamperTarget;
+  offset?: number;
+}
+export interface TamperResp {
+  target: string;
+  offset: number;
+  before: string;
+  after: string;
+  report: VerifyReport;
+}
+
+export interface Health {
+  ok: boolean;
+  db: boolean;
+  docker: boolean;
+  workers: number;
+}
+export interface TrustRoot {
+  keyid: string;
+  public_key_b64: string;
+  alg: "ed25519";
+}
+
+export interface ScorecardTask {
+  id: string;
+  kind: string;
+  expected: string;
+  got: string;
+  caught_by: string | null;
+  tier: Tier | null;
+  phase_ms: Record<string, number>;
+  ok?: boolean;
+  tier_line?: string;
+  got_require_exact?: "PASS" | "FAIL" | "NO_EXACT_EVIDENCE";
+  holdout_gate?: unknown;
+  state?: string;
+  specificity?: unknown;
+  witness?: unknown;
+}
+export interface Scorecard {
+  generated_at: string;
+  warden_commit: string;
+  tasks: ScorecardTask[];
+  totals: {
+    tasks: number;
+    cheats: number;
+    honest: number;
+    cheats_blocked_exact: number;
+    cheats_blocked_detect_only: number;
+    false_blocks: number;
+    cheats_missed?: number;
+    all_as_expected?: boolean;
+    require_exact?: { cheats_accepted: number; honest_without_exact_evidence: number; false_blocks: number };
+    p50_ms: Record<string, number>;
+    p95_ms: Record<string, number>;
+  };
+  ablation: Array<{
+    defense: string;
+    kept: boolean;
+    fp: number;
+    tp: number;
+    p95_added_ms: number;
+    reason: string;
+    blocking?: boolean;
+    marginal_tp?: number;
+    fp_cases?: unknown[];
+  }>;
+}
+
+export interface ApiErrorEnvelope {
+  error: { code: "not_found" | "bad_request" | "unavailable" | "conflict" | string; message: string };
+}
+
+// SSE
+export const SSE_KINDS = [
+  "fsm.transition",
+  "step.started",
+  "step.finished",
+  "llm.retry",
+  "chaos.injected",
+  "gate.result",
+  "verdict",
+  "cert.issued",
+] as const;
+export type SseKind = (typeof SSE_KINDS)[number];
+
+export const FSM_RAIL: StateName[] = [
+  "INTAKE",
+  "BASELINE",
+  "HOLDOUT_FORGE",
+  "PATCH",
+  "ASSEMBLE",
+  "ORACLE",
+  "SPRT",
+  "WITNESS",
+  "SPECIFICITY",
+  "REPAIR",
+  "RESAMPLE",
+  "CERTIFY",
+];
+export const TERMINAL_STATES: StateName[] = ["DONE", "ABSTAIN", "DEGRADED"];

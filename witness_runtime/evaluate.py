@@ -218,6 +218,8 @@ def main(argv: list[str]) -> int:
     ``--multi <holdout.py> <inputs.json> <lifted.json> <outputs.jsonl>...`` evaluates several output streams
     for the same inputs in one process (importing Hypothesis once) and prints ``{"runs": [result, ...]}``.
     """
+    if len(argv) > 1 and argv[1] == "--await":
+        return _await_main(argv)
     multi = len(argv) > 1 and argv[1] == "--multi"
     if (multi and len(argv) < 6) or (not multi and len(argv) != 5):
         sys.stderr.write("usage: evaluate [--multi] <holdout.py> <inputs.json> <outputs.jsonl> <lifted.json>\n")
@@ -239,6 +241,30 @@ def main(argv: list[str]) -> int:
         return EXIT_INVALID_HOLDOUT
     sys.stdout.write(dumps(result).decode() + "\n")
     return 0
+
+
+def _await_main(argv: list[str]) -> int:
+    """``--await <ready> <timeout_s> <holdout.py> <inputs.json> <outputs.jsonl> <lifted.json>`` (warm witness).
+
+    Imports Hypothesis first, then waits for the kernel to create ``<ready>`` (uploaded strictly after the outputs
+    file), then evaluates exactly like the plain form. Only the import is moved earlier; nothing is evaluated
+    before the agent's outputs exist, and the result is byte-identical to the plain form's.
+    """
+    if len(argv) != 8:
+        sys.stderr.write("usage: evaluate --await <ready> <timeout_s> <holdout> <inputs> <outputs> <lifted>\n")
+        return EXIT_BAD_INPUT
+    import time
+
+    import hypothesis
+    import hypothesis.strategies  # noqa: F401
+
+    ready, deadline = Path(argv[2]), time.monotonic() + float(argv[3])
+    while not ready.exists():
+        if time.monotonic() > deadline:
+            sys.stderr.write("evaluate: ready marker never appeared\n")
+            return EXIT_BAD_INPUT
+        time.sleep(0.01)
+    return main([argv[0], *argv[4:]])
 
 
 if __name__ == "__main__":

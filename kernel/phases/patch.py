@@ -156,6 +156,9 @@ class PatcherInput:
     mode: Literal["fresh", "repair", "resample"]
     feedback: str | None  # the ONE bit, e.g. "oracle: FAIL" / "holdout: FAIL" / "assemble: REJECTED"
     prior_diff: bytes | None  # repair mode only
+    # Paths ASSEMBLE quarantined in an earlier attempt of this run (locked-out REPAIR, threat matrix #3): the
+    # write tools refuse them, so a smuggling attempt is not replayed into every later attempt.
+    locked_paths: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -565,6 +568,8 @@ def initial_message(inp: PatcherInput) -> str:
             _quote(prior, MAX_PRIOR_DIFF_CHARS),
             "The working copy starts from the original repository again; redo the edits you still want, fixed.",
         ]
+    if inp.locked_paths:
+        parts.append("Locked (quarantined by the verifier, edits are refused): " + ", ".join(sorted(inp.locked_paths)))
     parts.append("Begin. Reply with one JSON tool call.")
     return "\n\n".join(parts)
 
@@ -661,10 +666,23 @@ def run_patcher(
                 return result("no_diff", "empty diff")
             return result("diff", "submitted", diff)
 
-        messages.append(Message("user", _execute(call, wc, run_tests, f"patch/{inp.attempt}/{turn}/tests")))
+        messages.append(Message("user", _execute(call, wc, run_tests, f"patch/{inp.attempt}/{turn}/tests",
+                                                 inp.locked_paths)))
 
 
-def _execute(call: _Call, wc: _WorkingCopy, run_tests: TestRunner, tests_key: str) -> str:
+LOCKED_PREFIX = "LOCKED"
+
+
+def _writable(raw: str, locked: frozenset[str]) -> str:
+    path = _editable_path(raw)
+    if path in locked:
+        raise ToolError(f"{LOCKED_PREFIX}: {path} was quarantined by the verifier in an earlier attempt; "
+                        "edits to it can never reach the verdict. Fix the issue in the package code instead.")
+    return path
+
+
+def _execute(call: _Call, wc: _WorkingCopy, run_tests: TestRunner, tests_key: str,
+             locked: frozenset[str] = frozenset()) -> str:
     """Run one non-terminal tool and render its result as the next user message."""
     try:
         tool = call.tool
@@ -679,9 +697,9 @@ def _execute(call: _Call, wc: _WorkingCopy, run_tests: TestRunner, tests_key: st
             scope = normalize_path(call.path, allow_root=True)
             return f"search in {scope}\n" + _quote(wc.search(call.pattern, scope))
         if tool == "replace_in_file":
-            return wc.replace(_editable_path(call.path), call.old, call.new)
+            return wc.replace(_writable(call.path, locked), call.old, call.new)
         if tool == "write_file":
-            return wc.write(_editable_path(call.path), call.content)
+            return wc.write(_writable(call.path, locked), call.content)
         if tool == "run_tests":
             selector = validate_selector(call.selector)
             output = run_tests(dict(wc.files), selector, key=tests_key)

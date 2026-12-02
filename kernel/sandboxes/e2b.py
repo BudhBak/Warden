@@ -216,7 +216,10 @@ class E2BProvider:
     name = "e2b"
     isolation = "firecracker-vm"
 
-    def __init__(self, api_key: str | None = None) -> None:
+    def __init__(self, api_key: str | None = None, *, require_no_sudo: bool = True) -> None:
+        """``require_no_sudo``: refuse any non-Patcher sandbox whose user can ``sudo`` (threat matrix #7). The
+        stock ``base`` template grants it; use the templates from ``scripts/build_e2b_templates.py``."""
+        self.require_no_sudo = require_no_sudo
         self._api_key = api_key or os.environ.get("E2B_API_KEY", "")
         if not self._api_key:
             raise SandboxError("E2B_API_KEY is not set")
@@ -263,6 +266,11 @@ class E2BProvider:
                 raise SandboxError(f"template mismatch: pinned {image.digest}, observed {observed}")
             if info.allow_internet_access and phase not in INTERNET_PHASES:
                 raise SandboxError("sandbox reports internet access in a no-network phase")
+            if self.require_no_sudo and phase not in INTERNET_PHASES:
+                probe = box.run(["sh", "-c", "sudo -n true >/dev/null 2>&1 && echo SUDO_OK || echo SUDO_DENIED"],
+                                env={}, cwd="/", timeout_s=30)
+                if b"SUDO_OK" in probe.stdout or b"SUDO_DENIED" not in probe.stdout:
+                    raise SandboxError("template grants sudo to the sandbox user (build the M4 templates)")
         except BaseException:
             box.kill()
             raise

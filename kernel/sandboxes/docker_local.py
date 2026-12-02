@@ -165,7 +165,15 @@ class DockerProvider:
     name = "docker"
     isolation = "container"
 
-    def __init__(self, stage_root: str | None = None) -> None:
+    def __init__(self, stage_root: str | None = None, *, patch_egress: bool | None = None) -> None:
+        """``patch_egress``: give sandbox A Docker's default bridge network. Off by default (M4 finding): Docker
+        has no per-host egress allowlist, so a bridged container reaches every host port, including the
+        kernel's own Postgres (measured: ``host.docker.internal:54329`` and ``172.17.0.1:54329`` were open).
+        E2B keeps A's package-index-only allowlist; under Docker, A runs with ``--network none`` unless
+        ``WARDEN_DOCKER_PATCH_EGRESS=1`` explicitly accepts that exposure."""
+        if patch_egress is None:
+            patch_egress = os.environ.get("WARDEN_DOCKER_PATCH_EGRESS") == "1"
+        self.patch_egress = patch_egress
         self._stage_root = stage_root or os.environ.get("WARDEN_DOCKER_STAGE") or tempfile.gettempdir()
         if _docker("version", "--format", "{{.Server.Version}}", timeout=30).returncode != 0:
             raise SandboxError("docker daemon is not reachable")
@@ -193,7 +201,7 @@ class DockerProvider:
             "-v", f"{stage}:{WORK_ROOT}:ro",
             "--label", f"warden.phase={phase.value}",
         ]
-        if phase not in INTERNET_PHASES:
+        if phase not in INTERNET_PHASES or not self.patch_egress:
             args += ["--network", "none"]
         args += ["--stop-timeout", "1", image.reference, "sleep", str(timeout_s)]
         res = _docker(*args, timeout=120)

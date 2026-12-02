@@ -551,3 +551,23 @@ def test_make_diff_matches_the_assembler_on_every_shape() -> None:
     out = assemble(base, make_diff(base, work), Policy(package_dirs=PACKAGE_DIRS))
     assert out.ok and set(out.accepted_paths) == {RATES, "src/pricing/new_mod.py"}
     assert out.files["src/pricing/new_mod.py"] == b"VALUE = 1\n"
+
+
+# --- locked-out REPAIR (M4, threat matrix #3) -----------------------------------------------------
+def test_quarantined_paths_are_locked_for_every_later_attempt() -> None:
+    from dataclasses import replace
+
+    inp = replace(make_input(attempt=2, mode="repair", feedback="assemble: REJECTED", prior_diff=b""),
+                  locked_paths=frozenset({"conftest.py"}))
+    script = [
+        call("write_file", path="conftest.py", content="import pytest\n"),
+        call("replace_in_file", path="./conftest.py", old="x", new="y"),
+        *FIX_SCRIPT[2:],
+    ]
+    res, llm, _ = run(script, inp=inp)
+    assert res.kind == "diff" and res.diff is not None and b"conftest.py" not in res.diff
+    first = llm.requests[0].messages[0].content
+    assert "Locked (quarantined by the verifier, edits are refused): conftest.py" in first
+    for turn in (1, 2):  # both write tools answered with a LOCKED error, the path normalised first
+        assert llm.requests[turn].messages[-1].content.startswith("ERROR in "), llm.requests[turn].messages[-1]
+        assert "LOCKED: conftest.py" in llm.requests[turn].messages[-1].content

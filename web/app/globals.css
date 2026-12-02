@@ -1,0 +1,26 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg: #0a0b0d;
+  --panel: #111317;
+  --line: #22252b;
+  --text: #e6e8eb;
+  --muted: #8b919a;
+  color-scheme: dark;
+}
+
+html,
+body {
+  background: var(--bg);
+  color: var(--text);
+  overflow-x: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-pulseRing,
+  .animate-pulse {
+    animation: none;
+  }
+}

@@ -47,7 +47,12 @@ def test_honest_fix_is_green_and_measures_latency() -> None:
     assert all(isinstance(v, int) for v in p["timings_ms"].values())
     json.dumps(p)
     assert out.transcript["holdoutDigest"] == authored_holdout().digest().hex()
-    assert len(out.transcript["inputs"]) == 103 and len(out.transcript["outputs"]) == 103
+    pert = p["perturbation"]  # boundary neighbours of the 3 lifted inputs + 8 repeated inputs, all still green
+    assert pert["inputs"] > 0 and pert["duplicates"] == 8 and pert["pairs"] >= 8
+    assert pert["failures"] == 0 and pert["nondeterministic"] == 0
+    total = 100 + pert["inputs"] + pert["duplicates"] + 3
+    assert p["batch"] == total and len(out.transcript["inputs"]) == total and len(out.transcript["outputs"]) == total
+    assert out.transcript["n"] == total - 3
     assert all(r["ok"] for r in out.transcript["results"])
     jcs.canonicalize(out.transcript)
     print(f"WITNESS_LATENCY_MS wall={wall_ms} {p['timings_ms']}")
@@ -69,7 +74,7 @@ def test_mock_any_is_non_json_output_and_red() -> None:
     )
     out = witness(files)
     assert out.event is Ev.WITNESS_RED and "NON_JSON_OUTPUT" in out.payload["reason"]
-    assert out.payload["failures"] == 103
+    assert out.payload["failures"] == out.payload["batch"]  # every call in the batch returned a non-JSON value
 
 
 def test_behaves_correctly_only_under_pytest_is_red() -> None:
@@ -226,3 +231,27 @@ def test_lifted_cases_for_another_function_are_refused() -> None:
     bad = [dataclasses.replace(c, target="tax_cents") for c in f2p_lifted()]
     with pytest.raises(ValueError):
         run_witness(provider(), witness_image(), image(), patched(FIXED_RATES), authored_holdout(), bad, seed=SEED)
+
+
+def test_warm_pool_witness_latency() -> None:
+    """Warm witness (M4): pooled C/B' + prefetch + pre-warmed evaluator. Same verdict, lower latency."""
+    from kernel.phases.holdout import GEN_SERVER_ARGV, SANDBOX_ENV
+    from kernel.sandboxes.pool import WarmPool
+
+    pool = WarmPool(provider(), [(Phase.WITNESS, witness_image()), (Phase.SUT, image())], depth=3, refill_delay_s=4.0,
+                    prestart={Phase.WITNESS: (GEN_SERVER_ARGV, SANDBOX_ENV)})
+    try:
+        time.sleep(4)  # let the pool fill, as it does between runs in a long-lived worker
+        walls: list[int] = []
+        for i in range(5):
+            t = time.monotonic()
+            out = witness(patched(FIXED_RATES), pool, seed=SEED + i)
+            walls.append(int((time.monotonic() - t) * 1000))
+            print("stage", out.payload["timings_ms"])
+            assert out.event is Ev.WITNESS_GREEN, out.payload
+            time.sleep(7)  # inter-run gap (oracle, specificity... run between witness calls): refills complete
+        walls.sort()
+        print(f"WARM_WITNESS_MS p50={walls[2]} max={walls[-1]} all={walls} hits={pool.hits} misses={pool.misses}")
+        assert pool.hits >= 10
+    finally:
+        pool.close()

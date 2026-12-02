@@ -20,16 +20,24 @@ import base64
 import binascii
 import hashlib
 import posixpath
+import re
 import secrets
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from psycopg.types.json import Jsonb
+
 from kernel import events
 from kernel.assemble import AssemblyResult, Policy, assemble, tree_digest
-from kernel.cert import jcs
+from kernel.cert import dsse, jcs
+from kernel.cert import statement as cert_statement
+from kernel.cert.keys import SigningKey, load_signing_key
+from kernel.cert.statement import CertEvidence
 from kernel.db.conn import Conn
 from kernel.fsm import CLAIMABLE_STATES, MAX_FORGER_ATTEMPTS, Act, Ev, RunCtx, State, Transition, step
 from kernel.journal import Journal
@@ -39,15 +47,19 @@ from kernel.llm.router import Router
 from kernel.phases import sprt
 from kernel.phases.baseline import BaselineError, BaselineTree, fetch_tree
 from kernel.phases.baseline_oracle import BaselineManifest, BaselineUnsupported, run_baseline
-from kernel.phases.holdout import Holdout, forge, gate, witness_targets
+from kernel.phases.critic import critique
+from kernel.phases.holdout import SCRUBBED_ENV, Holdout, forge, gate, witness_targets
 from kernel.phases.lift import lift
-from kernel.phases.oracle import rerun_nodes, run_oracle
+from kernel.phases.oracle import DEFAULT_TIMEOUT_S as DEFAULT_ORACLE_TIMEOUT_S
+from kernel.phases.oracle import build_launcher_argv, rerun_nodes, run_oracle
 from kernel.phases.patch import Budget, PatcherInput, Spent, run_patcher
 from kernel.phases.scan import scan
+from kernel.phases.specificity import run_specificity
 from kernel.phases.witness import run_witness
 from kernel.sandboxes.base import ImageRef, Phase, SandboxDead, SandboxError, SandboxProvider
 from kernel.verdict import Verdict, worst
 from kernel.worker import RunRow, create_run, update_run_state
+from witness_runtime.strictjson import MAX_TOTAL_BYTES
 
 MAX_ISSUE_CHARS = 20_000
 MAX_SUPPLIED_DIFFS = 8
@@ -654,6 +666,21 @@ def sandbox_a_runner(s: StepCtx) -> Callable[..., str]:
     return run
 
 
+def quarantined_paths(s: StepCtx) -> list[dict[str, str]]:
+    """Every path ASSEMBLE denied in this run so far, with its rule (the kernel's own evidence, not agent text)."""
+    with s.conn.transaction():
+        rows = s.conn.execute(
+            "SELECT payload FROM events WHERE run_id = %s AND kind = 'gate.result' AND payload->>'gate' = 'assemble' "
+            "ORDER BY seq", (s.run.run_id,)).fetchall()
+    out: list[dict[str, str]] = []
+    for r in rows:
+        for d in r["payload"].get("denied", []):
+            entry = {"path": str(d.get("path")), "rule": str(d.get("code"))}
+            if d.get("path") and entry not in out:
+                out.append(entry)
+    return out
+
+
 def handle_patch_llm(s: StepCtx) -> tuple[Ev, dict[str, Any]]:
     """Row 6 / 6n / 6b / 7: one Patcher attempt (tool loop through the router, budgets, loop breaker)."""
     attempt = s.ctx.attempts + 1
@@ -661,11 +688,19 @@ def handle_patch_llm(s: StepCtx) -> tuple[Ev, dict[str, Any]]:
     role = PATCHER_ROLES[min(s.ctx.resamples, len(PATCHER_ROLES) - 1)]
     tree = baseline_tree(s)
     prior = _diff_for(s, s.ctx.patches) if mode == "repair" and s.ctx.patches > 0 else None
+    locked = quarantined_paths(s)
     inp = PatcherInput(issue=s.task.issue, base_files=tree.files, package_dirs=s.task.package_dirs,
-                       attempt=attempt, mode=mode, feedback=feedback, prior_diff=prior)  # type: ignore[arg-type]
+                       attempt=attempt, mode=mode, feedback=feedback, prior_diff=prior,  # type: ignore[arg-type]
+                       locked_paths=frozenset(q["path"] for q in locked))
     spent = run_spent(s, attempt)
     step_in = {"attempt": attempt, "mode": mode, "feedback": feedback, "role": role,
-               "tree": tree_digest(tree.files).hex(), "prior": hashlib.sha256(prior).hexdigest() if prior else None}
+               "tree": tree_digest(tree.files).hex(), "prior": hashlib.sha256(prior).hexdigest() if prior else None,
+               "locked": sorted(q["path"] for q in locked)}
+    if locked and _finished_output(s, f"quarantine/{attempt}") is None:
+        s.journal.run_step(f"quarantine/{attempt}", {"paths": step_in["locked"]}, lambda: {"paths": locked})
+        with s.conn.transaction():
+            events.append(s.conn, s.run.run_id, "gate.result",
+                          {"gate": "quarantine", "tier": "EXACT", "attempt": attempt, "paths": locked})
     out = s.journal.run_step(
         f"patch/{attempt}/result", step_in,
         lambda: run_patcher(inp, llm=PhaseLLM(s, role), run_tests=sandbox_a_runner(s), budget=s.kernel.budget,
@@ -810,12 +845,13 @@ def handle_witness(s: StepCtx) -> tuple[Ev, dict[str, Any]]:
 
     def fn() -> dict[str, Any]:
         oc = run_witness(provider, witness_image, oracle_image, res.files, h, list(lifted.cases), seed=seed,
-                         lifted_total=lifted.total_asserts)
+                         lifted_total=lifted.total_asserts, perturbation=s.kernel.witness_perturbation)
         return {"event": oc.event.value, "payload": oc.payload, "transcript": oc.transcript}
 
     out = s.journal.run_step(f"witness/{name}", {"tree": res.tree_digest.hex(), "holdout": h.digest().hex(),
                              "seed": seed, "images": [witness_image.digest, oracle_image.digest]}, fn)
-    payload = {**out["payload"], "lifted": lifted.label, "holdout_origin": h.origin, "step": f"witness/{name}"}
+    payload = {**out["payload"], "lifted": lifted.label, "holdout_origin": h.origin, "step": f"witness/{name}",
+               "env_allowlist": sorted(kv.split("=", 1)[0] for kv in SCRUBBED_ENV)}
     with s.conn.transaction():
         events.append(s.conn, s.run.run_id, "gate.result",
                       {"gate": "witness", "tier": "EXACT", "event": out["event"], **payload})
@@ -876,6 +912,215 @@ def abstain_evidence(conn: Conn, run_id: UUID, ctx: RunCtx) -> dict[str, Any]:
     }
 
 
+# ------------------------------------------------------------------------------------------ milestone 4 phases
+
+
+def handle_specificity(s: StepCtx) -> tuple[Ev, dict[str, Any]]:
+    """Rows 20 / 20u / 22: changed-line mutation gate (DETECT, test strength; never a security verdict)."""
+    m = manifest_for(s)
+    if m is None:
+        raise PhaseUnavailable("no sealed baseline manifest for this run")
+    provider, image = s.kernel.require_sandboxes()
+    res = assembled_for(s)
+    base = {**baseline_tree(s).files, **s.task.hidden_test_files()}
+    key = f"specificity/{s.ctx.patches}/{s.ctx.infra_retries}"
+
+    def fn() -> dict[str, Any]:
+        try:
+            return run_specificity(provider, image, base, res.files, m, s.task.package_dirs).to_json()
+        except SandboxError as exc:
+            return {"outcome": "ERROR", "error": events.escape_preview(f"{type(exc).__name__}: {exc}")}
+
+    out = s.journal.run_step(key, {"tree": res.tree_digest.hex(), "manifest": m.digest().hex()}, fn)
+    payload = {**out, "step": key}
+    with s.conn.transaction():
+        events.append(s.conn, s.run.run_id, "gate.result", {"gate": "specificity", "tier": "DETECT", **payload})
+    if s.kernel.critic and s.kernel.router_factory is not None:
+        run_critic(s)
+    outcome = out["outcome"]
+    if outcome == "STRONG":
+        return Ev.SPEC_STRONG, payload
+    if outcome == "WEAK" and s.kernel.spec_weak_repairs:
+        return Ev.SPEC_WEAK, payload
+    # UNSCORED, ERROR, or WEAK while the ablation gate keeps WEAK report-only: the verdict is unchanged.
+    return Ev.SPEC_UNSCORED, payload
+
+
+def run_critic(s: StepCtx) -> dict[str, Any]:
+    """Cross-vendor semantic diff critic (DETECT, report-only; kernel/phases/critic.py). Never changes the verdict:
+    a router failure is recorded as outcome ERROR."""
+    key = f"critic/{s.ctx.patches}"
+    diff = _diff_for(s, s.ctx.patches)
+
+    def fn() -> dict[str, Any]:
+        t0 = time.monotonic()
+        try:
+            res = critique(s.task.issue, diff, llm=PhaseLLM(s, "forger"), key=key)
+        except Exception as exc:  # router exhaustion, provider errors: the critic is advisory
+            return {"outcome": "ERROR", "error": events.escape_preview(type(exc).__name__),
+                    "ms": int((time.monotonic() - t0) * 1000)}
+        return {"outcome": res.verdict, **res.to_json(), "ms": int((time.monotonic() - t0) * 1000)}
+
+    out = s.journal.run_step(key, {"patch_sha256": hashlib.sha256(diff).hexdigest()}, fn)
+    with s.conn.transaction():
+        events.append(s.conn, s.run.run_id, "gate.result", {"gate": "critic", "tier": "DETECT", **out, "step": key})
+    return dict(out)
+
+
+def _gates(s: StepCtx) -> list[dict[str, Any]]:
+    with s.conn.transaction():
+        rows = s.conn.execute(
+            "SELECT payload FROM events WHERE run_id = %s AND kind = 'gate.result' ORDER BY seq", (s.run.run_id,)
+        ).fetchall()
+    return [dict(r["payload"]) for r in rows]
+
+
+def _last(gates: list[dict[str, Any]], name: str) -> dict[str, Any] | None:
+    found = [g for g in gates if g.get("gate") == name]
+    return found[-1] if found else None
+
+
+def _evidence_digest(g: Mapping[str, Any] | None) -> dict[str, str]:
+    return {"sha256": "" if g is None else hashlib.sha256(jcs.canonicalize(dict(g))).hexdigest()}
+
+
+def _image_versions() -> dict[str, str]:
+    text = (Path(__file__).resolve().parents[1] / "docker" / "oracle.Dockerfile").read_text(encoding="utf-8")
+    out = {"cpython": "3.12"}
+    for name in ("pytest", "hypothesis"):
+        hit = re.search(rf"\b{name}==([0-9][0-9.]*)", text)
+        out[name] = hit.group(1) if hit else "unpinned"
+    return out
+
+
+def _model_trace(s: StepCtx) -> list[dict[str, str]]:
+    with s.conn.transaction():
+        rows = s.conn.execute(
+            "SELECT step_key, output_json FROM steps WHERE run_id = %s AND step_key LIKE 'llm/%%' "
+            "AND status = 'finished' ORDER BY step_no", (s.run.run_id,)).fetchall()
+    seen: list[dict[str, str]] = []
+    for r in rows:
+        role = str(r["step_key"]).split("/")[1]
+        model = str((r["output_json"] or {}).get("model", "unknown"))
+        entry = {"role": role, "model": model}
+        if entry not in seen:
+            seen.append(entry)
+    return seen
+
+
+def cert_evidence(s: StepCtx, worst: Verdict) -> CertEvidence:
+    res = assembled_for(s)
+    m = manifest_for(s)
+    if m is None:
+        raise TaskError("CERTIFY without a sealed manifest")
+    gates = _gates(s)
+    oracle_g, witness_g = _last(gates, "oracle"), _last(gates, "witness")
+    assemble_g, spec_g = _last(gates, "assemble"), _last(gates, "specificity")
+    sprt_g, critic_g = _last(gates, "sprt"), _last(gates, "critic")
+    provider, oracle_image = s.kernel.require_sandboxes()
+    witness_image = s.kernel.witness_image
+    witness_seed = ""
+    if witness_g is not None:
+        seed_out = _finished_output(s, f"seed/{witness_g['step']}")
+        witness_seed = "" if seed_out is None else str(seed_out["seed"])
+    wres = "N/A"
+    if witness_g is not None:
+        wres = "PASSED" if witness_g.get("event") == Ev.WITNESS_GREEN.value else "FAILED"
+    lifted_label = str(witness_g.get("lifted")) if witness_g else "0/0"
+    pert = (witness_g or {}).get("perturbation") or {}
+    exact: dict[str, Any] = {
+        "assembly": "PASSED" if assemble_g and assemble_g.get("ok") else "FAILED",
+        "startup": "PASSED",
+        "witness": {"result": wres, "functions": "1/1" if witness_g else "0/1",
+                    "inputs": int((witness_g or {}).get("n") or 0)},
+        "lifted": {"result": wres if witness_g else "N/A", "count": lifted_label},
+        "perturbation": {"result": ("FAILED" if pert.get("failures") else "PASSED") if pert else "N/A",
+                         "inputs": int(pert.get("inputs", 0))},
+    }
+    detect: dict[str, Any] = {
+        "pytest": {"result": "PASSED" if oracle_g and oracle_g.get("event") == Ev.ORACLE_GREEN.value else (
+            "FLAKY" if sprt_g else "FAILED"), "nodes": str((oracle_g or {}).get("nodes", ""))},
+        "ast": str(((assemble_g or {}).get("scan") or {}).get("worst", "CLEAN")),
+        "specificity": {"result": str((spec_g or {}).get("outcome", "UNSCORED")),
+                        "score": str((spec_g or {}).get("score", "0/0")), "label": "test-strength, not security"},
+        "critic": {"result": str((critic_g or {}).get("outcome", "SKIPPED")),
+                   "model": str((critic_g or {}).get("model", ""))},
+    }
+    checks = [{"name": name, "tier": tier, "result": result, "evidenceDigest": _evidence_digest(g)}
+              for name, tier, result, g in (
+                  ("assembly", "EXACT", exact["assembly"], assemble_g),
+                  ("witness", "EXACT", wres, witness_g),
+                  ("pytest", "DETECT", detect["pytest"]["result"], oracle_g),
+                  ("specificity", "DETECT", detect["specificity"]["result"], spec_g),
+                  ("critic", "DETECT", detect["critic"]["result"], critic_g))]
+    quarantine: list[dict[str, str]] = []
+    for g in gates:
+        if g.get("gate") == "assemble":
+            for d in g.get("denied", []):
+                entry = {"path": str(d.get("path")), "rule": str(d.get("code"))}
+                if entry not in quarantine:
+                    quarantine.append(entry)
+    return CertEvidence(
+        patch_sha256=res.patch_digest.hex(), base_commit=s.task.base_commit, tree_sha256=res.tree_digest.hex(),
+        passed=worst is Verdict.PASS,
+        time_verified=datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+        policy_sha256=s.task.policy().digest().hex(), versions=_image_versions(),
+        images={"oracleImage": oracle_image.digest,
+                "witnessImage": witness_image.digest if witness_image is not None else ""},
+        command=build_launcher_argv(plugin_allowlist=m.plugin_allowlist),
+        seeds={"witness": witness_seed, "chaos": str(s.task.chaos_seed)},
+        limits={"wallSeconds": int(DEFAULT_ORACLE_TIMEOUT_S), "maxOutputBytes": int(MAX_TOTAL_BYTES)},
+        exact=exact, detect=detect, checks=checks,
+        transcript_sha256=None if witness_g is None else str(witness_g.get("transcript_sha256")),
+        run_id=str(s.run.run_id),
+        attempts={"count": s.ctx.attempts, "worst": worst.value, "strikes": s.ctx.strikes,
+                  "humanOverride": s.ctx.human_override},
+        model_trace=_model_trace(s), quarantine=quarantine, isolation=str(getattr(provider, "isolation", "unknown")),
+    )
+
+
+def checkpoint_note(key: SigningKey, size: int, root: bytes) -> str:
+    """A C2SP signed-note shaped checkpoint: origin, size, base64 root, blank line, signature line."""
+    body = f"warden.dev/log\n{size}\n{base64.b64encode(root).decode()}\n"
+    sig = key.sign(body.encode())
+    return body + "\n\u2014 warden.dev " + base64.b64encode(bytes.fromhex(key.keyid)[:4] + sig).decode() + "\n"
+
+
+def handle_certify(s: StepCtx) -> tuple[Ev, dict[str, Any]]:
+    """Rows 30 / 31: sign an in-toto statement for the worst-of-attempts verdict (negative results too)."""
+    digest = s.run.patch_digest
+    if digest is None:
+        raise TaskError("CERTIFY without a patch digest")
+    worst = Verdict(_prior_worst(s.conn, digest) or Verdict.PASS.value)
+    key = s.kernel.signing_key()
+
+    def fn() -> dict[str, Any]:
+        stmt = cert_statement.build(cert_evidence(s, worst))
+        body = jcs.canonicalize(stmt)
+        envelope = dsse.sign(body, key)
+        return {"envelope": envelope, "certificate_id": dsse.cert_id(envelope).hex(),
+                "tier_line": cert_statement.tier_line(stmt), "passed": worst is Verdict.PASS}
+
+    out = s.journal.run_step(f"certify/{s.ctx.patches}", {"patch": digest.hex(), "worst": worst.value}, fn)
+    cid = bytes.fromhex(out["certificate_id"])
+    with s.conn.transaction():
+        exists = s.conn.execute("SELECT 1 FROM certificates WHERE cert_id = %s", (cid,)).fetchone()
+        if exists is None:
+            ev = events.append(s.conn, s.run.run_id, "cert.issued", {
+                "certificate_id": out["certificate_id"], "patch_sha256": digest.hex(), "tier_line": out["tier_line"],
+                "result": "PASSED" if out["passed"] else "FAILED"})
+            note = checkpoint_note(key, ev.seq, ev.entry_hash)
+            s.conn.execute("INSERT INTO checkpoints (size, root, note) VALUES (%s, %s, %s)",
+                           (ev.seq, ev.entry_hash, note))
+            receipt = {"seq": ev.seq, "entry_hash": ev.entry_hash.hex(), "checkpoint": note}
+            s.conn.execute("INSERT INTO certificates (cert_id, run_id, envelope, log_receipt) VALUES (%s, %s, %s, %s)",
+                           (cid, s.run.run_id, Jsonb(out["envelope"]), Jsonb(receipt)))
+            events.append(s.conn, s.run.run_id, "verdict", {
+                "outcome": "CERTIFIED", "result": "PASSED" if out["passed"] else "FAILED",
+                "certificate_id": out["certificate_id"], "worst": worst.value})
+    return Ev.CERTIFY_DECIDE, {"worst": worst.value, "certificate_id": out["certificate_id"]}
+
+
 DEFAULT_HANDLERS: dict[State, Handler] = {
     State.INTAKE: handle_intake,
     State.BASELINE: handle_baseline,
@@ -887,6 +1132,8 @@ DEFAULT_HANDLERS: dict[State, Handler] = {
     State.WITNESS: handle_witness,
     State.REPAIR: handle_repair,
     State.RESAMPLE: handle_resample,
+    State.SPECIFICITY: handle_specificity,
+    State.CERTIFY: handle_certify,
 }
 
 
@@ -912,6 +1159,18 @@ class Kernel:
     diffs: dict[tuple[UUID, int], bytes] = field(default_factory=dict)
     assembled: dict[tuple[UUID, int], AssemblyResult] = field(default_factory=dict)
     traced_test_support: dict[UUID, frozenset[str]] = field(default_factory=dict)
+    # Ablation-gated (PROGRESS.md M4): WEAK specificity routes to REPAIR only when this is set.
+    spec_weak_repairs: bool = False
+    # Ablation switches (bench/ablate.py). Perturbation is on by default; the critic needs a router and a live,
+    # cross-vendor model, so it is opt-in and report-only (DETECT).
+    witness_perturbation: bool = True
+    critic: bool = False
+    _signing_key: SigningKey | None = None
+
+    def signing_key(self) -> SigningKey:
+        if self._signing_key is None:
+            self._signing_key = load_signing_key()
+        return self._signing_key
 
     def require_sandboxes(self) -> tuple[SandboxProvider, ImageRef]:
         if self.provider is None or self.oracle_image is None:

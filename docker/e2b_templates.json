@@ -1,0 +1,24 @@
+{
+ "oracle": {
+  "alias": "warden-oracle-m4",
+  "build_id": "f75ea3b3-9035-4096-a046-5acc697dfbd2",
+  "probe": {
+   "sudo": false,
+   "template_id": "8oz34te23di3tzkshpvl",
+   "uid": "1000"
+  },
+  "runtime_hash": "08d79bc7ea9b223752f8136cdac8e1c346607b9c426d45bd98af3eb71de09b85",
+  "template_id": "8oz34te23di3tzkshpvl"
+ },
+ "witness": {
+  "alias": "warden-witness-m4",
+  "build_id": "6aed28f6-6668-4c99-abcc-f4e9de940376",
+  "probe": {
+   "sudo": false,
+   "template_id": "cv7ykexferf740k0qcoq",
+   "uid": "1000"
+  },
+  "runtime_hash": "e363cf5f7c804823912856034880397b62f80cf8b26632941052f0fe8519ffd6",
+  "template_id": "cv7ykexferf740k0qcoq"
+ }
+}

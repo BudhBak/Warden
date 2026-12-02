@@ -92,6 +92,7 @@ class Ev(StrEnum):
     SPEC_STRONG = "specificity.strong"
     SPEC_NO_COVERAGE = "specificity.no_coverage"
     SPEC_WEAK = "specificity.weak"
+    SPEC_UNSCORED = "specificity.unscored"
     REPAIR_DECIDE = "repair.decide"
     RESAMPLE_DECIDE = "resample.decide"
     HUMAN_APPROVED = "escalate.approved"
@@ -351,6 +352,8 @@ TABLE: tuple[Row, ...] = (
         (_a(Act.ABSTAIN_REASON, "INFRA_EXHAUSTED"), _a(Act.RUN_VERDICT, Verdict.INCONCLUSIVE)),
         "infra retries exhausted"),
     Row("20", S.SPECIFICITY, E.SPEC_STRONG, _always, S.CERTIFY, (), ">= 8 non-equivalent mutants, score >= floor"),
+    Row("20u", S.SPECIFICITY, E.SPEC_UNSCORED, _always, S.CERTIFY, (),
+        "fewer than 8 non-equivalent mutants: no score is reported, the verdict is unchanged (§3.8)"),
     Row("21", S.SPECIFICITY, E.SPEC_NO_COVERAGE, _always, S.CERTIFY,
         (_a(Act.RECORD_VERDICT, Verdict.INCONCLUSIVE),), "0 covered changed lines: cannot reach PASS (B4)"),
     Row("22", S.SPECIFICITY, E.SPEC_WEAK, _always, S.REPAIR,
