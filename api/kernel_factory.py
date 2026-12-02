@@ -12,11 +12,13 @@ import subprocess
 import threading
 import time
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Literal, Protocol
 
+from api.live_llm import env_chains, live_router_factory, live_status
 from api.scripted_llm import scripted_router_factory
-from bench.tasks import load_task, oracle_image, witness_image
+from bench.tasks import backend, e2b_provider, load_task, oracle_image, witness_image
 from kernel.driver import Kernel
+from kernel.llm.errors import ConfigError
 
 log = logging.getLogger(__name__)
 
@@ -35,6 +37,9 @@ class Readiness:
     detail: str
 
 
+LlmMode = Literal["none", "scripted", "live"]
+
+
 class KernelSource(Protocol):
     """What the app and the workers need from the sandbox side; tests inject a double without Docker."""
 
@@ -42,7 +47,12 @@ class KernelSource(Protocol):
 
     def readiness(self) -> Readiness: ...
 
-    def kernel_for(self, owner: str, task_id: str, *, scripted_llm: bool) -> Kernel: ...
+    def kernel_for(self, owner: str, task_id: str, *, llm: LlmMode) -> Kernel: ...
+
+    def live_available(self) -> tuple[bool, str]: ...
+
+    @property
+    def isolation(self) -> str: ...
 
 
 def docker_reachable() -> bool:
@@ -74,16 +84,26 @@ class DockerKernelSource:
             self._state = state
 
     def _warm(self) -> None:
+        """Backend ``docker``: the daemon answers and both images are built and pinned. Backend ``e2b``: the E2B
+        provider constructs (it needs ``E2B_API_KEY``) and both template pins resolve and are not stale. Nothing is
+        built or started inside a request, and no pool of billed VMs is created here."""
         try:
-            if not docker_reachable():
+            try:
+                on_e2b = backend() == "e2b"
+            except ValueError as exc:
+                self._set(Readiness(False, False, str(exc)))
+                return
+            if not on_e2b and not docker_reachable():
                 self._set(Readiness(False, False, "the Docker daemon is not reachable"))
                 return
-            self._set(Readiness(True, False, "building sandbox images"))
+            self._set(Readiness(True, False, "resolving sandbox templates" if on_e2b else "building sandbox images"))
             try:
+                if on_e2b:
+                    e2b_provider()
                 oracle_image()
                 witness_image()
-            except Exception as exc:  # image build failures are reported verbatim, never swallowed
-                log.exception("sandbox image warm-up failed")
+            except Exception as exc:  # backend / image failures are reported verbatim, never swallowed
+                log.exception("sandbox warm-up failed")
                 self._set(Readiness(True, False, f"sandbox images unavailable: {type(exc).__name__}: {exc}"))
                 return
             self._set(Readiness(True, True, "ready"))
@@ -103,12 +123,25 @@ class DockerKernelSource:
     def readiness(self) -> Readiness:
         with self._lock:
             state = self._state
-        if state.ready and not self._docker_ok():  # the daemon can go away after warm-up
+        if state.ready and backend() == "docker" and not self._docker_ok():  # the daemon can go away after warm-up
             return Readiness(False, False, "the Docker daemon is not reachable")
         return state
 
-    def kernel_for(self, owner: str, task_id: str, *, scripted_llm: bool) -> Kernel:
-        """A kernel for ``owner`` (one per worker thread) wired for ``task_id``; scripted LLM only when asked.
+    @property
+    def isolation(self) -> str:
+        """From the configured backend, without constructing a provider or a pool: Docker containers do not meet
+        assumption A1; E2B Firecracker VMs do."""
+        try:
+            return "firecracker-vm" if backend() == "e2b" else "container"
+        except ValueError:
+            return "container"  # an invalid WARDEN_SANDBOX is reported by readiness(); never claim VM isolation
+
+    def live_available(self) -> tuple[bool, str]:
+        return live_status()
+
+    def kernel_for(self, owner: str, task_id: str, *, llm: LlmMode) -> Kernel:
+        """A kernel for ``owner`` (one per worker thread) wired for ``task_id``: no LLM router, the scripted one
+        (``chaos-42``) or the real provider chains (LIVE runs).
 
         Blocks until the warm-up finished, so a run recovered at startup never races the image build."""
         self._done.wait()
@@ -116,4 +149,12 @@ class DockerKernelSource:
         if not state.ready:
             raise KernelUnavailable(state.detail)
         task = load_task(task_id)
-        return task.kernel(owner, router_factory=scripted_router_factory(task) if scripted_llm else None)
+        if llm == "scripted":
+            return task.kernel(owner, router_factory=scripted_router_factory(task))
+        if llm == "live":
+            try:
+                chains = env_chains()
+            except ConfigError as exc:
+                raise KernelUnavailable(str(exc)) from exc
+            return task.kernel(owner, router_factory=live_router_factory(chains))
+        return task.kernel(owner)

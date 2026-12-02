@@ -32,7 +32,7 @@ HTTP = httpx.Timeout(connect=30.0, read=180.0, write=30.0, pool=30.0)  # the ser
 @pytest.fixture
 def live(fresh_db: WardenDB, tmp_path: Path) -> Iterator[str]:
     source = DockerKernelSource()
-    settings = Settings(dsn=fresh_db.app_dsn, workers=2, lease_s=300.0, worker_poll_s=0.5,
+    settings = Settings(dsn=fresh_db.app_dsn, workers=2, lease_s=300.0, worker_poll_s=0.5, auth="off",
                         scorecard_path=tmp_path / "scorecard.json")
     with serve(create_app(settings, kernels=source)) as url:
         deadline = time.monotonic() + READY_TIMEOUT_S

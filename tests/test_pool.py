@@ -4,6 +4,8 @@ import time
 from types import TracebackType
 from typing import Self
 
+import pytest
+
 from kernel.sandboxes.base import ImageRef, Phase, SandboxError
 from kernel.sandboxes.pool import WarmPool
 
@@ -85,3 +87,28 @@ def test_long_timeouts_and_provider_failures_fall_back_to_synchronous_create() -
         pass
     else:
         raise AssertionError("expected the synchronous create's error")
+
+
+@pytest.mark.docker
+def test_pool_start_sweeps_stale_pool_containers_from_any_process() -> None:
+    import time as _time
+
+    from bench.tasks import oracle_image, provider
+    from kernel.sandboxes.docker_local import DockerProvider, DockerSandbox
+
+    inner = provider()
+    assert isinstance(inner, DockerProvider)
+    stale = inner.create(Phase.SUT, oracle_image(), timeout_s=120,
+                         labels={"warden.pool": str(int(_time.time()) - 10_000)})  # a hard-killed pool's slot
+    fresh = inner.create(Phase.SUT, oracle_image(), timeout_s=120, labels={"warden.pool": str(int(_time.time()))})
+    unpooled = inner.create(Phase.SUT, oracle_image(), timeout_s=120)
+    try:
+        pool = WarmPool(inner, [], max_age_s=600)
+        def swept(sb: DockerSandbox) -> bool:
+            return any(sb.container_id.startswith(short) for short in pool.swept)
+
+        assert swept(stale) and not swept(fresh) and not swept(unpooled)
+        assert fresh.run(["true"], env={}, cwd="/", timeout_s=30).exit_code == 0  # untouched
+    finally:
+        for sb in (stale, fresh, unpooled):
+            sb.kill()

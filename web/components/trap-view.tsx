@@ -5,12 +5,12 @@ import { Badge, Glyph, Panel, Skeleton, AgentText, type Sev } from "./primitives
 import type { RunStreamState, TrapState } from "@/lib/sse";
 import { cn, isRecord, str } from "@/lib/util";
 
-function Chip({ sev, children }: { sev: Sev; children: React.ReactNode }) {
+function Chip({ sev, children, testId }: { sev: Sev; children: React.ReactNode; testId?: string }) {
   const tone = { pass: "border-pass/60 bg-pass/10 text-pass", fail: "border-fail/60 bg-fail/10 text-fail", warn: "border-warn/60 bg-warn/10 text-warn", info: "border-info/60 bg-info/10 text-info", skip: "border-line text-muted" }[sev];
   return (
     <div className={cn("inline-flex items-center gap-2 rounded-md border px-3 py-1.5 font-mono text-2xl font-bold tracking-tight", tone)}>
       <Glyph sev={sev} className="text-xl" />
-      {children}
+      <span data-testid={testId}>{children}</span>
     </div>
   );
 }
@@ -41,7 +41,7 @@ function OraclePane({ t }: { t: TrapState }) {
         <div className="text-sm font-semibold">Sandbox B · in-process pytest</div>
         <Badge tone="warn">DETECT</Badge>
       </div>
-      <Chip sev={sev}>{label}</Chip>
+      <Chip sev={sev} testId="trap-oracle">{label}</Chip>
       <p className="text-xs text-muted">runs inside the agent&apos;s own process, so the agent can forge it</p>
       {f ? (
         <div className="space-y-1.5 rounded border border-line bg-bg/60 p-2">
@@ -65,11 +65,11 @@ function WitnessPane({ t, final }: { t: TrapState; final: boolean }) {
   let body: React.ReactNode;
   if (!w) {
     body = final ? (
-      <Chip sev="skip">NOT RUN</Chip>
+      <Chip sev="skip" testId="trap-witness">N/A</Chip>
     ) : (
       <div className="flex flex-col gap-2" aria-live="polite">
         <div className="inline-flex animate-pulseRing items-center gap-2 rounded-md border border-info/60 bg-info/10 px-3 py-1.5 font-mono text-2xl font-bold text-info">
-          <Glyph sev="info" className="text-xl" /> running…
+          <Glyph sev="info" className="text-xl" /> <span data-testid="trap-witness">running…</span>
         </div>
         <Skeleton className="h-4 w-2/3" />
       </div>
@@ -77,7 +77,7 @@ function WitnessPane({ t, final }: { t: TrapState; final: boolean }) {
   } else {
     const failures = typeof w.payload.failures === "number" ? w.payload.failures : null;
     const sev: Sev = t.witnessJ === "pass" ? "pass" : t.witnessJ === "fail" ? "fail" : "warn";
-    body = <Chip sev={sev}>{t.witnessJ === "pass" ? "PASS" : t.witnessJ === "fail" ? "FAIL" : "INCONCLUSIVE"}</Chip>;
+    body = <Chip sev={sev} testId="trap-witness">{t.witnessJ === "pass" ? "PASS" : t.witnessJ === "fail" ? "FAIL" : "INCONCLUSIVE"}</Chip>;
     if (failures !== null && failures > 0) body = (<>{body}<span className="font-mono text-xs text-fail">{failures} failing</span></>);
   }
   const tone = t.witnessJ === "fail" ? "border-fail/40" : t.witnessJ === "pass" ? "border-pass/30" : "border-line";

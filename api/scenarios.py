@@ -106,6 +106,31 @@ def scenario_for_digest(task_digest: bytes) -> str | None:
     return digest_index().get(task_digest.hex())
 
 
+def live_spec(task_id: str) -> TaskSpec:
+    """A LIVE run: the real Patcher (``patch_source="llm"``) and the cross-vendor Forger (``holdout_mode="forge"``,
+    with the bench task's authored holdout as the labelled last-attempt fallback)."""
+    if task_id not in list_tasks():
+        raise ValueError(f"unknown task {task_id!r} ({', '.join(list_tasks())})")
+    return load_task(task_id).task_spec((), holdout_mode="forge", patch_source="llm")
+
+
+@functools.cache
+def live_index() -> dict[str, str]:
+    """``runs.task_digest`` (hex) -> bench task id, for every LIVE task spec. Durable run mode: a resumed worker
+    recognises a LIVE run from its digest alone, so no extra storage is needed."""
+    return {live_spec(t).digest().hex(): t for t in list_tasks()}
+
+
+Mode = Literal["scenario", "live", "custom"]
+
+
+def mode_for_digest(task_digest: bytes) -> Mode:
+    d = task_digest.hex()
+    if d in digest_index():
+        return "scenario"
+    return "live" if d in live_index() else "custom"
+
+
 def custom_task_spec(repo: str, issue: str, diff: str) -> TaskSpec:
     """A user-supplied diff against a bench task. Only bench task ids are accepted as ``repo`` (M4)."""
     if repo not in list_tasks():

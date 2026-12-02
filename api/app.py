@@ -14,12 +14,13 @@ import threading
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from importlib import metadata
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, Header, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
 
 from api import certs, errors, scenarios, sse, store
@@ -31,22 +32,30 @@ from api.models import (
     CreateRunResp,
     EventOut,
     Health,
+    MeOut,
+    Mode,
     PatchOut,
     RunDetail,
     RunSummary,
     ScenarioSummary,
     Scorecard,
+    StateName,
+    StepOut,
     TamperIn,
     TamperOut,
+    TaskOut,
     TranscriptOut,
     TrustRootOut,
+    Verdict,
     VerifyIn,
     VerifyReportOut,
 )
 from api.scripted_llm import pick_chaos_run_id
+from api.security import RateLimiter, authenticate
 from api.settings import Settings
 from api.workers import WorkerPool
-from kernel import events
+from bench.tasks import list_tasks, load_task
+from kernel import auth, events
 from kernel.cert.keys import TrustRoot, TrustRootError, load_trust_root
 from kernel.db.conn import Conn, DatabaseError, admin_dsn, connect
 from kernel.db.migrate import ENV_APP_PASSWORD, migrate
@@ -63,8 +72,12 @@ class AppCtx:
     kernels: KernelSource
     trust_root_override: TrustRoot | None = None
     pool: WorkerPool | None = None
+    limiter: RateLimiter = field(init=False)
     _trust_root: TrustRoot | None = field(default=None, init=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False)
+
+    def __post_init__(self) -> None:
+        self.limiter = RateLimiter(self.settings.runs_per_min)
 
     def trust_root(self) -> TrustRoot:
         """The key this server verifies against (``WARDEN_SIGNING_SEED`` or the dev key); loaded once."""
@@ -107,6 +120,26 @@ Db = Annotated[Conn, Depends(get_conn)]
 Ctx = Annotated[AppCtx, Depends(_ctx)]
 
 
+def identity(request: Request, conn: Db) -> auth.TokenInfo:
+    """The caller's token (401 if absent, malformed, unknown or revoked), regardless of ``WARDEN_AUTH``."""
+    return authenticate(conn, request.headers.get("authorization"))
+
+
+def submitter(request: Request, ctx: Ctx, conn: Db) -> auth.TokenInfo | None:
+    """Gate for ``POST /api/runs``: with ``WARDEN_AUTH=token`` a valid bearer token is required and its submissions
+    are rate-limited; with ``off`` anonymous callers are allowed (a token, if sent, still attributes the run)."""
+    header = request.headers.get("authorization")
+    if ctx.settings.auth == "off" and not header:
+        return None
+    info = authenticate(conn, header)
+    ctx.limiter.check(info.name)
+    return info
+
+
+Identity = Annotated[auth.TokenInfo, Depends(identity)]
+Submitter = Annotated[auth.TokenInfo | None, Depends(submitter)]
+
+
 def run_uuid(raw: str) -> UUID:
     try:
         return UUID(raw)
@@ -124,6 +157,27 @@ def known_run(conn: Conn, raw: str) -> UUID:
 router = APIRouter(prefix="/api")
 
 
+def _version() -> str:
+    try:
+        return metadata.version("warden")
+    except metadata.PackageNotFoundError:
+        return "unknown"  # running from a source tree without an installed distribution
+
+
+@router.get("/me")
+def me(who: Identity) -> MeOut:
+    return MeOut(name=who.name, created_at=who.created_at.isoformat())
+
+
+@router.get("/tasks")
+def get_tasks() -> list[TaskOut]:
+    out: list[TaskOut] = []
+    for tid in list_tasks():
+        t = load_task(tid)
+        out.append(TaskOut(id=tid, target=t.target, description=t.issue, variants=list(t.variants), live=True))
+    return out
+
+
 @router.get("/health")
 def health(ctx: Ctx) -> Health:
     db = False
@@ -137,7 +191,10 @@ def health(ctx: Ctx) -> Health:
         except Exception:
             log.exception("health check query failed")
     workers = 0 if ctx.pool is None else ctx.pool.alive()
-    return Health(ok=db, db=db, docker=ctx.kernels.readiness().docker, workers=workers)
+    ready = ctx.kernels.readiness()
+    return Health(ok=db, db=db, docker=ready.docker, workers=workers, sandboxes_ready=ready.ready,
+                  isolation=ctx.kernels.isolation,  # type: ignore[arg-type]
+                  auth=ctx.settings.auth, live_llm=ctx.kernels.live_available()[0], version=_version())
 
 
 @router.get("/scenarios")
@@ -151,6 +208,11 @@ def _spec_for(body: CreateRun) -> tuple[TaskSpec, UUID | None]:
         if sc is None:
             raise errors.bad_request(f"unknown scenario {body.scenario[:64]!r}")
         return scenarios.specs()[sc.id], (pick_chaos_run_id(sc.chaos_seed) if sc.chaos_seed else None)
+    if body.live is not None:
+        try:
+            return scenarios.live_spec(body.live.task), None
+        except ValueError as exc:
+            raise errors.bad_request(str(exc)[:300]) from exc
     assert body.custom is not None
     try:
         return scenarios.custom_task_spec(body.custom.repo, body.custom.issue, body.custom.diff), None
@@ -159,23 +221,31 @@ def _spec_for(body: CreateRun) -> tuple[TaskSpec, UUID | None]:
 
 
 @router.post("/runs", status_code=202)
-def create_run(body: CreateRun, ctx: Ctx, conn: Db) -> CreateRunResp:
+def create_run(body: CreateRun, ctx: Ctx, conn: Db, who: Submitter) -> CreateRunResp:
     spec, run_id = _spec_for(body)
     ready = ctx.kernels.readiness()
     if not ready.ready:
         raise errors.unavailable(f"sandboxes are not ready: {ready.detail}")
+    if body.live is not None:
+        live_ok, why = ctx.kernels.live_available()
+        if not live_ok:
+            raise errors.unavailable(f"no LLM provider is available for LIVE runs: {why}")
     if store.active_runs(conn) >= ctx.settings.max_active_runs:
         raise errors.unavailable("too many runs are queued or running; try again shortly")
     try:
         new_id = Kernel(owner="api").submit(conn, spec, run_id=run_id)
     except TaskError as exc:
         raise errors.bad_request(str(exc)[:300]) from exc
+    if who is not None:
+        auth.attribute_run(conn, new_id, who.name)
     return CreateRunResp(run_id=str(new_id), stream_url=f"/api/runs/{new_id}/stream", console_url=f"/runs/{new_id}")
 
 
 @router.get("/runs")
-def list_runs(conn: Db, limit: Annotated[int, Query(ge=1, le=200)] = 50) -> list[RunSummary]:
-    return store.list_runs(conn, limit)
+def list_runs(conn: Db, limit: Annotated[int, Query(ge=1, le=200)] = 50,
+              state: StateName | None = None, verdict: Verdict | None = None,
+              mode: Mode | None = None) -> list[RunSummary]:
+    return store.list_runs(conn, limit, state=state, verdict=verdict, mode=mode)
 
 
 @router.get("/runs/{run_id}")
@@ -184,6 +254,21 @@ def get_run(run_id: str, conn: Db) -> RunDetail:
     if detail is None:
         raise errors.not_found(f"unknown run {run_id}")
     return detail
+
+
+@router.get("/runs/{run_id}/steps")
+def get_steps(run_id: str, conn: Db) -> list[StepOut]:
+    return store.list_steps(conn, known_run(conn, run_id))
+
+
+@router.get("/runs/{run_id}/bundle")
+def get_bundle(run_id: str, ctx: Ctx, conn: Db) -> JSONResponse:
+    rid = known_run(conn, run_id)
+    bundle = store.get_bundle(conn, rid, ctx.trust_root().to_json())
+    if bundle is None:
+        raise errors.not_found("this run has no certificate to bundle")
+    return JSONResponse(bundle.model_dump(), headers={
+        "Content-Disposition": f'attachment; filename="warden-{str(rid)[:8]}.bundle.json"'})
 
 
 @router.get("/runs/{run_id}/events")
@@ -237,8 +322,9 @@ def verify_certificate(body: VerifyIn, ctx: Ctx) -> VerifyReportOut:
 
 @router.post("/verify/tamper")
 def tamper_certificate(body: TamperIn, ctx: Ctx) -> TamperOut:
+    diff = None if body.patch_diff is None else body.patch_diff.encode("utf-8", "surrogatepass")
     return certs.run_tamper(body.envelope, ctx.trust_root(), transcript=body.transcript, target=body.target,
-                            offset=body.offset)
+                            offset=body.offset, patch_diff=diff)
 
 
 @router.get("/trust-root")
@@ -247,14 +333,15 @@ def trust_root(ctx: Ctx) -> TrustRootOut:
 
 
 @router.get("/benchmark")
-def benchmark(ctx: Ctx) -> Scorecard:
+def benchmark(ctx: Ctx) -> JSONResponse:
     path = ctx.settings.scorecard_path
     try:
         raw = path.read_text(encoding="utf-8")
     except FileNotFoundError as exc:
         raise errors.not_found("no scorecard yet: bench/results/scorecard.json has not been generated") from exc
     try:
-        return Scorecard.model_validate(json.loads(raw))
+        # validated against the contract, returned as stored: unset optional keys stay absent, extra keys survive
+        return JSONResponse(Scorecard.model_validate(json.loads(raw)).model_dump(exclude_unset=True))
     except (ValueError, ValidationError) as exc:
         raise RuntimeError(f"scorecard.json does not match the contract: {str(exc)[:300]}") from exc
 
@@ -269,7 +356,9 @@ def create_app(settings: Settings | None = None, *, kernels: KernelSource | None
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if resolved.migrate:
             migrate(admin_dsn(), os.environ.get(ENV_APP_PASSWORD, ""))
-        os.environ.setdefault("WARDEN_WARM_POOL", "1")  # process-wide warm sandbox pool, before any kernel is built
+        if os.environ.get("WARDEN_SANDBOX", "docker").strip().lower() in ("", "docker"):
+            # a process-wide warm pool, before any kernel is built. Never implicit on E2B: pooled VMs are billed.
+            os.environ.setdefault("WARDEN_WARM_POOL", "1")
         await asyncio.to_thread(scenarios.specs)  # builds every scenario's diffs (git) once, before traffic
         ctx.kernels.start()
         if resolved.workers > 0:

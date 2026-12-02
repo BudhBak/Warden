@@ -1,14 +1,15 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import type { ChainResp, PatchOut, Transcript } from "@/lib/contract";
 import type { GateView, RunStreamState } from "@/lib/sse";
 import { judge } from "@/lib/sse";
 import { cn, escapeControl, isRecord, short, str } from "@/lib/util";
 import { AgentText, ApiOffline, Badge, CopyButton, Digest, Empty, Glyph, JsonBlock, Skeleton, Tabs, useAsync, type Sev } from "./primitives";
+import { BrowserVerifyPanel } from "./browser-verify-panel";
 import { RawDrawer } from "./raw-drawer";
-import { ApiError } from "@/lib/api";
+import { ApiError, verifyCommand } from "@/lib/api";
 
 export type EvidenceTab = "diff" | "transcript" | "gates" | "cert" | "chain";
 
@@ -233,8 +234,11 @@ function gateSev(g: GateView): Sev {
   return "pass";
 }
 
-function GatesTab({ gates, onRaw }: { gates: GateView[]; onRaw: (title: string, v: unknown) => void }) {
-  const [open, setOpen] = useState<number | null>(null);
+function GatesTab({ gates, onRaw, focus }: { gates: GateView[]; onRaw: (title: string, v: unknown) => void; focus: number | null }) {
+  const [open, setOpen] = useState<number | null>(focus);
+  useEffect(() => {
+    if (focus !== null) setOpen(focus);
+  }, [focus]);
   if (gates.length === 0) return <Empty title="No gate has reported yet">Gates appear here as soon as the first gate.result arrives.</Empty>;
   return (
     <ul className="divide-y divide-line rounded border border-line">
@@ -263,8 +267,17 @@ function GatesTab({ gates, onRaw }: { gates: GateView[]; onRaw: (title: string, 
 
 /* ------------------------------- Certificate ------------------------------ */
 
-function CertTab({ runId, enabled }: { runId: string; enabled: boolean }) {
+function CertTab({ runId, enabled, tierLine }: { runId: string; enabled: boolean; tierLine: string | null }) {
   const { data, error, loading, reload } = useAsync(() => (enabled ? api.certificate(runId) : Promise.resolve(null)), [runId, enabled]);
+  const fallbackTier = useAsync(
+    async () => {
+      if (!enabled || tierLine) return null;
+      const c = await api.certificate(runId);
+      return (await api.verify({ envelope: c.envelope })).tier_line;
+    },
+    [runId, enabled, tierLine],
+  );
+  const bundle = useAsync(() => (enabled ? api.bundle(runId).catch(() => null) : Promise.resolve(null)), [runId, enabled]);
   if (!enabled) return <Empty title="No certificate yet">A certificate is signed only after the Witness is green.</Empty>;
   if (loading && !data) return <Skeleton className="h-40 w-full" />;
   if (error) return <ApiOffline error={error} onRetry={reload} />;
@@ -284,10 +297,20 @@ function CertTab({ runId, enabled }: { runId: string; enabled: boolean }) {
         <button type="button" onClick={download} className="rounded border border-line px-2 py-0.5 text-xs hover:border-muted">
           Download cert.json
         </button>
+        <CopyButton testId="copy-verify-command" text={verifyCommand(runId)} label="Copy verify command" className="px-2 py-0.5 text-xs" />
+        <a href={api.bundleUrl(runId)} download data-testid="download-bundle" className="rounded border border-line px-2 py-0.5 text-xs hover:border-muted">
+          Download bundle
+        </a>
         <a href={`/verify?run=${encodeURIComponent(runId)}`} className="rounded border border-exact px-2 py-0.5 text-xs text-exact hover:bg-exact/10">
           Verify offline-style →
         </a>
       </div>
+      {tierLine ?? fallbackTier.data ? (
+        <div className="font-mono text-sm" data-testid="tier-line">
+          {escapeControl(tierLine ?? fallbackTier.data ?? "")}
+        </div>
+      ) : null}
+      <BrowserVerifyPanel envelope={data.envelope} patchDiff={bundle.data?.patch_diff ?? null} />
       <div>
         <div className="mb-1 text-xs text-muted">in-toto statement (decoded payload)</div>
         <JsonBlock value={data.statement} />
@@ -302,10 +325,10 @@ function CertTab({ runId, enabled }: { runId: string; enabled: boolean }) {
 
 /* ----------------------------------- Chain -------------------------------- */
 
-export function ChainTable({ chain }: { chain: ChainResp }) {
+export function ChainTable({ chain, testId }: { chain: ChainResp; testId?: string }) {
   return (
     <div className="space-y-2">
-      <div className="flex items-center gap-2 text-sm">
+      <div className="flex items-center gap-2 text-sm" data-testid={testId} data-ok={testId ? String(chain.ok) : undefined}>
         <Glyph sev={chain.ok ? "pass" : "fail"} />
         {chain.ok ? "Hash chain verified end to end" : `Chain broken at seq ${chain.first_bad_seq ?? "?"}`}
       </div>
@@ -345,13 +368,16 @@ function ChainTab({ runId, seq }: { runId: string; seq: number }) {
   if (loading && !data) return <Skeleton className="h-40 w-full" />;
   if (error) return <ApiOffline error={error} onRetry={reload} />;
   if (!data) return null;
-  return <ChainTable chain={data} />;
+  return <ChainTable chain={data} testId="chain-ok" />;
 }
 
 /* ---------------------------------- Shell --------------------------------- */
 
-export function EvidenceTabs({ runId, s, hasCert }: { runId: string; s: RunStreamState; hasCert: boolean }) {
+export function EvidenceTabs({ runId, s, hasCert, focus }: { runId: string; s: RunStreamState; hasCert: boolean; focus: { seq: number; n: number } | null }) {
   const [tab, setTab] = useState<EvidenceTab>("diff");
+  useEffect(() => {
+    if (focus) setTab("gates");
+  }, [focus]);
   const [raw, setRaw] = useState<{ title: string; value: unknown } | null>(null);
   const patchN = Math.max(1, s.traps.length);
   return (
@@ -361,16 +387,16 @@ export function EvidenceTabs({ runId, s, hasCert }: { runId: string; s: RunStrea
         onChange={setTab}
         tabs={[
           { id: "diff", label: "Diff" },
-          { id: "transcript", label: "Witness transcript" },
+          { id: "transcript", label: "Witness transcript", testId: "tab-witness" },
           { id: "gates", label: `Gates (${s.gates.length})` },
-          { id: "cert", label: "Certificate" },
+          { id: "cert", label: "Certificate", testId: "tab-certificate" },
           { id: "chain", label: "Chain" },
         ]}
       />
       {tab === "diff" ? <DiffTab runId={runId} key={s.traps.length} /> : null}
       {tab === "transcript" ? <TranscriptTab runId={runId} patchN={patchN} /> : null}
-      {tab === "gates" ? <GatesTab gates={s.gates} onRaw={(title, value) => setRaw({ title, value })} /> : null}
-      {tab === "cert" ? <CertTab runId={runId} enabled={hasCert} /> : null}
+      {tab === "gates" ? <GatesTab focus={focus?.seq ?? null} gates={s.gates} onRaw={(title, value) => setRaw({ title, value })} /> : null}
+      {tab === "cert" ? <CertTab runId={runId} enabled={hasCert} tierLine={s.cert?.tier_line || null} /> : null}
       {tab === "chain" ? <ChainTab runId={runId} seq={s.ended ? s.maxSeq : 0} /> : null}
       <details className="rounded border border-line">
         <summary className="cursor-pointer px-3 py-2 text-sm text-muted">Journal ({s.events.length} events) · raw JSON</summary>

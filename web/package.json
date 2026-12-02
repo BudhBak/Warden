@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint . --max-warnings=0",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "selfcheck": "node scripts/selfcheck.ts ../bench/results/e2b/pricing-honest.bundle.json"
   },
   "dependencies": {
     "clsx": "2.1.1",

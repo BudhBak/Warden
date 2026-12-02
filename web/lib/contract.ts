@@ -40,7 +40,36 @@ export interface CustomTask {
   issue: string;
   diff: string;
 }
-export type CreateRun = { scenario: string } | { custom: CustomTask };
+export type CreateRun = { scenario: string } | { custom: CustomTask } | { live: { task: string } };
+export type RunMode = "scenario" | "live" | "custom";
+
+export interface TaskInfo {
+  id: string;
+  target: string;
+  description: string;
+  variants: string[];
+  live: boolean;
+}
+export interface MeResp {
+  name: string;
+  created_at: string;
+}
+export interface StepOut {
+  step_key: string;
+  phase: string;
+  attempt: number | null;
+  started_at: string;
+  finished_at: string | null;
+  ms: number | null;
+  status: "done" | "running";
+}
+export interface Bundle {
+  bundle_version: number;
+  envelope: Envelope;
+  transcript: Record<string, unknown> | null;
+  patch_diff: string | null;
+  trust_root: TrustRoot;
+}
 export interface CreateRunResp {
   run_id: string;
   stream_url: string;
@@ -56,6 +85,8 @@ export interface RunSummary {
   attempts: number;
   created_at: string;
   updated_seq: number;
+  submitted_by: string | null;
+  mode: RunMode;
 }
 
 /** RunCtx.to_json() (kernel/fsm.py). Extra keys are tolerated. */
@@ -195,6 +226,10 @@ export interface Health {
   db: boolean;
   docker: boolean;
   workers: number;
+  isolation: "container" | "firecracker-vm";
+  auth: "token" | "off";
+  live_llm: boolean;
+  version: string;
 }
 export interface TrustRoot {
   keyid: string;

@@ -5,9 +5,11 @@ import { API_BASE, ApiError, api } from "@/lib/api";
 import { FSM_RAIL, type StateName, type Verdict } from "@/lib/contract";
 import { useDerived, useRunStream, type RunStreamState } from "@/lib/sse";
 import { cn, fmtElapsed, num, str } from "@/lib/util";
+import { ModeBadge } from "./attack-lab";
 import { EvidenceTabs, ChainTable } from "./evidence";
 import { ApiOffline, Badge, CopyButton, Empty, Glyph, Panel, Skeleton, useAsync, type Sev } from "./primitives";
 import { TrapView } from "./trap-view";
+import { Waterfall } from "./waterfall";
 
 function useNow(ms: number): number {
   const [now, setNow] = useState(() => Date.now());
@@ -92,6 +94,8 @@ export function RunConsole({ runId }: { runId: string }) {
   const terminal = s.ended !== null || detail.data?.terminal === true;
   const chain = useAsync(() => (terminal ? api.chain(runId) : Promise.resolve(null)), [runId, terminal, s.maxSeq]);
   const [showChain, setShowChain] = useState(false);
+  const [sel, setSel] = useState<string | null>(null);
+  const [focus, setFocus] = useState<{ seq: number; n: number } | null>(null);
 
   if (detail.error && !detail.data) {
     if (detail.error instanceof ApiError && detail.error.notFound) {
@@ -105,7 +109,7 @@ export function RunConsole({ runId }: { runId: string }) {
   const running = !terminal;
   const certId = d?.certificate_id ?? s.cert?.certificate_id ?? null;
   const verifyCmd = certId
-    ? `curl -s ${API_BASE}/api/trust-root > tr.json && curl -s ${API_BASE}/api/runs/${runId}/certificate > cert.json && warden verify --require exact --trust-root tr.json cert.json`
+    ? `curl -s ${API_BASE}/api/trust-root > tr.json && curl -sOJ ${API_BASE}/api/runs/${runId}/bundle && warden verify --require exact --trust-root tr.json warden-${runId.slice(0, 8)}.bundle.json`
     : null;
   const first = s.events[0];
   const lastEv = s.events[s.events.length - 1];
@@ -126,13 +130,17 @@ export function RunConsole({ runId }: { runId: string }) {
           </div>
           {verdict ? (
             <Badge tone={VERDICT_SEV[verdict] === "pass" ? "pass" : VERDICT_SEV[verdict] === "warn" ? "warn" : "fail"} filled className="px-2.5 py-1 text-sm">
-              <Glyph sev={VERDICT_SEV[verdict]} className="text-bg" /> {verdict}
+              <Glyph sev={VERDICT_SEV[verdict]} className="text-bg" /> <span data-testid="run-verdict">{verdict}</span>
             </Badge>
           ) : (
             <Badge tone="info" className="animate-pulseRing px-2.5 py-1 text-sm">
               <Glyph sev="info" /> RUNNING
             </Badge>
           )}
+          <span className="font-mono text-xs" data-testid="run-state" data-terminal={String(terminal)}>
+            {s.fsm ?? d?.state ?? ""}
+          </span>
+          {d ? <ModeBadge mode={d.mode} testId="run-mode" /> : null}
           <button type="button" onClick={() => setShowChain((v) => !v)} className="inline-flex items-center gap-1.5 rounded border border-line px-2 py-1 text-xs hover:border-muted" aria-expanded={showChain}>
             {chain.data ? (
               <>
@@ -168,8 +176,23 @@ export function RunConsole({ runId }: { runId: string }) {
         </Empty>
       )}
 
+      {/* Waterfall */}
+      <section aria-label="Step waterfall" className="space-y-2">
+        <h2 className="text-sm font-semibold text-muted">Timeline</h2>
+        <Waterfall
+          runId={runId}
+          terminal={terminal}
+          gates={s.gates}
+          selectedKey={sel}
+          onSelect={(key, gate) => {
+            setSel(key);
+            if (gate) setFocus((f) => ({ seq: gate.seq, n: (f?.n ?? 0) + 1 }));
+          }}
+        />
+      </section>
+
       {/* L3 + L4 */}
-      <EvidenceTabs runId={runId} s={s} hasCert={certId !== null} />
+      <EvidenceTabs runId={runId} s={s} hasCert={certId !== null} focus={focus} />
     </div>
   );
 }

@@ -17,7 +17,8 @@ StateName = Literal[
     "INTAKE", "BASELINE", "HOLDOUT_FORGE", "PATCH", "ASSEMBLE", "ORACLE", "SPRT", "WITNESS",
     "SPECIFICITY", "REPAIR", "RESAMPLE", "ESCALATE", "CERTIFY", "DONE", "ABSTAIN", "DEGRADED",
 ]
-ErrorCode = Literal["not_found", "bad_request", "unavailable", "conflict", "internal"]
+ErrorCode = Literal["not_found", "bad_request", "unavailable", "conflict", "internal", "unauthorized", "rate_limited"]
+Mode = Literal["scenario", "live", "custom"]
 
 MAX_CUSTOM_ISSUE = 2000
 MAX_CUSTOM_DIFF = 200_000
@@ -41,6 +42,11 @@ class Health(_Out):
     db: bool
     docker: bool
     workers: int
+    isolation: Literal["container", "firecracker-vm"]
+    auth: Literal["token", "off"]
+    live_llm: bool
+    version: str
+    sandboxes_ready: bool
 
 
 class Preview(_Out):
@@ -74,17 +80,55 @@ class CustomTask(BaseModel):
     diff: str = Field(min_length=1, max_length=MAX_CUSTOM_DIFF)
 
 
+class LiveTask(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    task: str = Field(min_length=1, max_length=200)
+
+
 class CreateRun(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     scenario: str | None = None
     custom: CustomTask | None = None
+    live: LiveTask | None = None
 
     @model_validator(mode="after")
     def _exactly_one(self) -> CreateRun:
-        if (self.scenario is None) == (self.custom is None):
-            raise ValueError("send exactly one of 'scenario' or 'custom'")
+        if sum(x is not None for x in (self.scenario, self.custom, self.live)) != 1:
+            raise ValueError("send exactly one of 'scenario', 'custom' or 'live'")
         return self
+
+
+class MeOut(_Out):
+    name: str
+    created_at: str
+
+
+class TaskOut(_Out):
+    id: str
+    target: str
+    description: str
+    variants: list[str]
+    live: bool
+
+
+class StepOut(_Out):
+    step_key: str
+    phase: str
+    attempt: int | None
+    started_at: str
+    finished_at: str | None
+    ms: int | None
+    status: Literal["done", "running", "failed"]  # "failed" is an addition: a journal step can end failed
+
+
+class BundleOut(_Out):
+    bundle_version: Literal[1] = 1
+    envelope: dict[str, Any]
+    transcript: dict[str, Any] | None
+    patch_diff: str | None
+    trust_root: dict[str, Any]
 
 
 class CreateRunResp(_Out):
@@ -102,6 +146,8 @@ class RunSummary(_Out):
     attempts: int
     created_at: str
     updated_seq: int
+    submitted_by: str | None = None
+    mode: Mode = "scenario"
 
 
 class OracleTrap(_Out):
@@ -209,6 +255,7 @@ class TamperIn(BaseModel):
 
     envelope: dict[str, Any]
     transcript: dict[str, Any] | None = None
+    patch_diff: str | None = None
     target: Literal["payload", "signature", "transcript"]
     offset: int | None = Field(default=None, ge=0)
 
@@ -263,9 +310,17 @@ class AblationRow(BaseModel):
     reason: str
 
 
+class ScorecardSandbox(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    backend: Literal["docker", "e2b"]
+    isolation: Literal["container", "firecracker-vm"]
+
+
 class Scorecard(BaseModel):
     model_config = ConfigDict(extra="allow")
 
+    sandbox: ScorecardSandbox | None = None
     generated_at: str
     warden_commit: str
     tasks: list[ScorecardTask]

@@ -98,10 +98,46 @@ def provider() -> DockerProvider:
     return DockerProvider()
 
 
+E2B_PINS = ROOT.parent.parent / "docker" / "e2b_templates.json"
+
+
+def backend() -> str:
+    """``WARDEN_SANDBOX``: ``docker`` (default, ``isolation=container``) or ``e2b`` (Firecracker VMs, the pinned
+    sudo-free templates; ``warden verify --require exact`` accepts only these certificates)."""
+    b = os.environ.get("WARDEN_SANDBOX", "docker").strip().lower() or "docker"
+    if b not in ("docker", "e2b"):
+        raise ValueError(f"WARDEN_SANDBOX must be docker or e2b, not {b!r}")
+    return b
+
+
+@functools.cache
+def e2b_provider() -> SandboxProvider:
+    from kernel import envfile
+    from kernel.sandboxes.e2b import E2BProvider
+
+    envfile.load(ROOT.parent.parent / ".env")  # E2B_API_KEY; never printed
+    return E2BProvider()
+
+
+def base_provider() -> SandboxProvider:
+    return e2b_provider() if backend() == "e2b" else provider()
+
+
+def _e2b_image(role: str, script_name: str) -> ImageRef:
+    """The pinned E2B template for ``role``, refused if its runtime no longer matches this checkout."""
+    pins = json.loads(E2B_PINS.read_text(encoding="utf-8"))
+    pin = pins[role]
+    current = str(_load_script(script_name).runtime_hash())
+    if pin.get("runtime_hash") != current:
+        raise RuntimeError(f"E2B template {pin['alias']} is stale (runtime {pin.get('runtime_hash', '?')[:12]} != "
+                           f"{current[:12]}); rebuild with scripts/build_e2b_templates.py --role {role}")
+    return ImageRef(role, pin["alias"], f"e2b:{pin['template_id']}@{pin.get('build_id') or 'unversioned'}")
+
+
 @functools.cache
 def warm_provider() -> WarmPool:
     """The process-wide warm pool (pooled C with a pre-started generator, pooled B'); closed at exit."""
-    pool = WarmPool(provider(), [(Phase.WITNESS, witness_image()), (Phase.SUT, oracle_image())], depth=3,
+    pool = WarmPool(base_provider(), [(Phase.WITNESS, witness_image()), (Phase.SUT, oracle_image())], depth=3,
                     refill_delay_s=4.0, prestart={Phase.WITNESS: (GEN_SERVER_ARGV, SANDBOX_ENV)})
     atexit.register(pool.close)
     return pool
@@ -109,12 +145,14 @@ def warm_provider() -> WarmPool:
 
 def kernel_provider() -> SandboxProvider:
     """``WARDEN_WARM_POOL=1`` (the API server sets it) selects the warm pool; otherwise a plain provider."""
-    return warm_provider() if os.environ.get("WARDEN_WARM_POOL") == "1" else provider()
+    return warm_provider() if os.environ.get("WARDEN_WARM_POOL") == "1" else base_provider()
 
 
 @functools.cache
 def oracle_image() -> ImageRef:
-    """``warden-oracle`` built if missing or stale, pinned to the image id the daemon reports."""
+    """``warden-oracle`` built if missing or stale, pinned to the image id the daemon reports (or the E2B pin)."""
+    if backend() == "e2b":
+        return _e2b_image("oracle", "build_oracle_image")
     script = _load_script("build_oracle_image")
     script.ensure_image()
     return ImageRef("oracle", script.TAG, provider().observed_digest(script.TAG))
@@ -122,6 +160,8 @@ def oracle_image() -> ImageRef:
 
 @functools.cache
 def witness_image() -> ImageRef:
+    if backend() == "e2b":
+        return _e2b_image("witness", "build_witness_image")
     script = _load_script("build_witness_image")
     script.ensure_image()
     return ImageRef("witness", script.TAG, provider().observed_digest(script.TAG))

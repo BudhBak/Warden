@@ -7,10 +7,10 @@ crash-resume from the step journal are all the kernel's, unchanged.
 Which kernel serves a claimed run is decided from the run alone, so it survives an API restart:
 
 * the bench task id is ``runs.repo_url`` (``bench://<task>``);
-* whether the Patcher is the scripted LLM (``chaos-42``) is ``task.patch_source == "llm"``, read from the
-  journalled ``intake/task`` step (the same row the kernel itself reads).
+* the LLM mode comes from ``runs.task_digest = sha256(JCS(TaskSpec))``: the ``chaos-42`` digest means the scripted
+  router, a LIVE task spec's digest (``scenarios.live_index``) means the real provider chains, anything else none.
 
-Each worker owns one ``Kernel`` per ``(task, scripted)`` pair; the per-run caches inside a kernel are dropped when
+Each worker owns one ``Kernel`` per ``(task, llm mode)`` pair; the per-run caches inside a kernel are dropped when
 its run leaves the claimable states. A ``WorkerKilled`` injected by the chaos transport simulates a process death:
 it is re-raised as an ordinary error so the thread survives while the lease is left to expire and the run is
 resumed from the journal, as after a real crash.
@@ -25,9 +25,10 @@ import threading
 from typing import Final
 from uuid import UUID
 
-from api.kernel_factory import KernelSource
+from api import scenarios
+from api.kernel_factory import KernelSource, LlmMode
 from kernel.db.conn import Conn
-from kernel.driver import TASK_STEP, Kernel
+from kernel.driver import Kernel
 from kernel.fsm import CLAIMABLE_STATES
 from kernel.llm.chaos import WorkerKilled
 from kernel.worker import RunRow, Worker
@@ -68,24 +69,21 @@ class RunDispatcher:
     def __init__(self, owner: str, source: KernelSource) -> None:
         self.owner = owner
         self.source = source
-        self._kernels: dict[tuple[str, bool], Kernel] = {}
+        self._kernels: dict[tuple[str, LlmMode], Kernel] = {}
 
-    def _scripted(self, conn: Conn, run_id: UUID) -> bool:
-        with conn.transaction():
-            row = conn.execute(
-                "SELECT output_json->>'patch_source' AS ps FROM steps "
-                "WHERE run_id = %s AND step_key = %s AND status = 'finished'",
-                (run_id, TASK_STEP),
-            ).fetchone()
-        if row is None:
-            raise UnsupportedRun(f"run {run_id} has no journalled task")
-        return str(row["ps"]) == "llm"
+    @staticmethod
+    def llm_mode(run: RunRow) -> LlmMode:
+        """Scripted router for ``chaos-42``, the real router for a LIVE task spec, none otherwise. Derived from
+        ``runs.task_digest`` (``sha256(JCS(TaskSpec))``), so a resumed worker needs no in-memory registry."""
+        if scenarios.scenario_for_digest(run.task_digest) == "chaos-42":
+            return "scripted"
+        return "live" if run.task_digest.hex() in scenarios.live_index() else "none"
 
     def kernel(self, conn: Conn, run: RunRow) -> Kernel:
-        key = (bench_task_id(run.repo_url), self._scripted(conn, run.run_id))
+        key = (bench_task_id(run.repo_url), self.llm_mode(run))
         k = self._kernels.get(key)
         if k is None:
-            k = self.source.kernel_for(self.owner, key[0], scripted_llm=key[1])
+            k = self.source.kernel_for(self.owner, key[0], llm=key[1])
             self._kernels[key] = k
         return k
 

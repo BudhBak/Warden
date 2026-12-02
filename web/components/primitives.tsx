@@ -33,7 +33,7 @@ export function Skeleton({ className }: { className?: string }) {
   return <div className={cn("animate-pulse rounded bg-line/60", className)} aria-hidden />;
 }
 
-export function Badge({ children, tone, filled, className }: { children: ReactNode; tone: "warn" | "exact" | "pass" | "fail" | "info" | "muted"; filled?: boolean; className?: string }) {
+export function Badge({ children, tone, filled, className, title, testId }: { children: ReactNode; tone: "warn" | "exact" | "pass" | "fail" | "info" | "muted"; filled?: boolean; className?: string; title?: string; testId?: string }) {
   const outline = {
     warn: "border-warn text-warn",
     exact: "border-exact text-exact",
@@ -51,7 +51,7 @@ export function Badge({ children, tone, filled, className }: { children: ReactNo
     muted: "bg-line text-fg",
   }[tone];
   return (
-    <span className={cn("inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[11px] font-semibold uppercase tracking-wide", filled ? `border-transparent ${fill}` : outline, className)}>
+    <span title={title} data-testid={testId} className={cn("inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[11px] font-semibold uppercase tracking-wide", filled ? `border-transparent ${fill}` : outline, className)}>
       {children}
     </span>
   );
@@ -71,11 +71,12 @@ export function useCopy(): [boolean, (text: string) => void] {
   return [done, copy];
 }
 
-export function CopyButton({ text, label = "copy", className }: { text: string; label?: string; className?: string }) {
+export function CopyButton({ text, label = "copy", className, testId }: { text: string; label?: string; className?: string; testId?: string }) {
   const [done, copy] = useCopy();
   return (
     <button
       type="button"
+      data-testid={testId}
       onClick={() => copy(text)}
       className={cn("rounded border border-line px-1.5 py-0.5 font-mono text-[11px] text-muted hover:border-muted hover:text-fg", className)}
     >
@@ -191,12 +192,13 @@ export function useAsync<T>(fn: () => Promise<T>, deps: unknown[]): { data: T | 
   return { data, error, loading, reload: () => setTick((t) => t + 1) };
 }
 
-export function Tabs<T extends string>({ tabs, value, onChange }: { tabs: Array<{ id: T; label: string }>; value: T; onChange: (t: T) => void }) {
+export function Tabs<T extends string>({ tabs, value, onChange }: { tabs: Array<{ id: T; label: string; testId?: string }>; value: T; onChange: (t: T) => void }) {
   return (
     <div role="tablist" className="flex gap-1 overflow-x-auto border-b border-line">
       {tabs.map((t) => (
         <button
           key={t.id}
+          data-testid={t.testId ?? `tab-${t.id}`}
           role="tab"
           aria-selected={t.id === value}
           type="button"

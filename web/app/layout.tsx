@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import { GeistMono } from "geist/font/mono";
 import { GeistSans } from "geist/font/sans";
 import Link from "next/link";
+import { StatusBar } from "@/components/status-bar";
+import { TokenControl } from "@/components/token-control";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -10,9 +12,10 @@ export const metadata: Metadata = {
 };
 
 const NAV = [
-  { href: "/", label: "Attack Lab" },
-  { href: "/verify", label: "Verify" },
-  { href: "/benchmark", label: "Benchmark" },
+  { href: "/", label: "Attack Lab", id: "nav-attack-lab" },
+  { href: "/runs", label: "Runs", id: "nav-runs" },
+  { href: "/verify", label: "Verify", id: "nav-verify" },
+  { href: "/benchmark", label: "Benchmark", id: "nav-benchmark" },
 ];
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
@@ -25,12 +28,14 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               WARDEN
             </Link>
             {NAV.map((n) => (
-              <Link key={n.href} href={n.href} className="text-sm text-muted hover:text-fg">
+              <Link key={n.href} href={n.href} data-testid={n.id} className="text-sm text-muted hover:text-fg">
                 {n.label}
               </Link>
             ))}
+            <TokenControl />
           </nav>
         </header>
+        <StatusBar />
         <main className="mx-auto max-w-6xl px-4 py-6">{children}</main>
       </body>
     </html>

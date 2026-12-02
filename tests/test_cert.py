@@ -217,3 +217,34 @@ def test_cli_tampered_certificate_exits_1(tmp_path: Path) -> None:
     (tmp_path / "bad.json").write_text(json.dumps(env), encoding="utf-8")
     from cli.verify import main
     assert main([str(tmp_path / "bad.json"), "--trust-root", str(tmp_path / "tr.json")]) == 1
+
+
+def test_cli_verifies_a_one_file_bundle_without_trusting_its_embedded_root(tmp_path: Path) -> None:
+    import contextlib
+    import io
+
+    from cli.verify import main
+
+    t = transcript([905, 498])
+    stmt = statement(t)
+    stmt["predicate"]["inputs"]["environment"]["isolation"] = "firecracker-vm"
+    bundle = {"bundle_version": 1, "envelope": signed(stmt), "transcript": t, "patch_diff": None,
+              "trust_root": key().trust_root().to_json()}
+    (tmp_path / "b.json").write_text(json.dumps(bundle), encoding="utf-8")
+    (tmp_path / "tr.json").write_text(json.dumps(key().trust_root().to_json()), encoding="utf-8")
+
+    def run(*args: str) -> tuple[int, dict[str, Any]]:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = main([str(tmp_path / "b.json"), *args])
+        return code, json.loads(buf.getvalue())
+
+    code, out = run("--trust-root", str(tmp_path / "tr.json"), "--require", "exact")
+    assert code == 0 and out["require"]["ok"] is True
+    assert any(s["name"] == "witness_reeval" and s["ok"] for s in out["steps"])  # the embedded transcript was used
+    # a forged bundle signed by an attacker's key, carrying the attacker's own trust root
+    evil = key(66)
+    forged = {**bundle, "envelope": signed(stmt, evil), "trust_root": evil.trust_root().to_json()}
+    (tmp_path / "b.json").write_text(json.dumps(forged), encoding="utf-8")
+    assert run("--trust-root", str(tmp_path / "tr.json"))[0] == 1
+    assert run("--trust-bundle-root")[0] == 0  # only an explicit opt-in trusts the embedded root

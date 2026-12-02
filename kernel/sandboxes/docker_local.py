@@ -60,6 +60,10 @@ class DockerSandbox:
         self.image = image
         self._dead = False
 
+    @property
+    def container_id(self) -> str:
+        return self._cid
+
     def __repr__(self) -> str:
         return f"DockerSandbox(phase={self.phase.value}, handle={self.handle})"
 
@@ -184,7 +188,31 @@ class DockerProvider:
             raise SandboxError(f"image {reference!r} is not present locally")
         return res.stdout.decode().strip()
 
-    def create(self, phase: Phase, image: ImageRef, *, timeout_s: int = 600) -> DockerSandbox:
+    def sweep_pool(self, older_than_s: float, *, now: float | None = None) -> list[str]:
+        """Remove pool containers (``warden.pool=<born epoch s>``) older than ``older_than_s``, from any process.
+
+        A pool never hands out a slot older than its ``max_age_s``, so such a container is garbage whoever made
+        it (typically a pool whose process was hard-killed: its ``atexit`` close never ran). Returns removed ids.
+        """
+        res = _docker("ps", "--filter", "label=warden.pool", "--format", '{{.ID}} {{.Label "warden.pool"}}',
+                      timeout=30)
+        if res.returncode != 0:
+            return []
+        cutoff = (time.time() if now is None else now) - older_than_s
+        stale: list[str] = []
+        for line in res.stdout.decode(errors="replace").splitlines():
+            cid, _, born = line.partition(" ")
+            try:
+                if float(born) < cutoff:
+                    stale.append(cid)
+            except ValueError:
+                stale.append(cid)  # a malformed label is not one of ours to keep
+        if stale:
+            _docker("rm", "-f", *stale, timeout=60)
+        return stale
+
+    def create(self, phase: Phase, image: ImageRef, *, timeout_s: int = 600,
+               labels: Mapping[str, str] | None = None) -> DockerSandbox:
         observed = self.observed_digest(image.reference)
         if observed != image.digest:
             raise SandboxError(f"image digest mismatch: pinned {image.digest}, observed {observed}")
@@ -201,6 +229,8 @@ class DockerProvider:
             "-v", f"{stage}:{WORK_ROOT}:ro",
             "--label", f"warden.phase={phase.value}",
         ]
+        for k, v in sorted((labels or {}).items()):
+            args += ["--label", f"{k}={v}"]
         if phase not in INTERNET_PHASES or not self.patch_egress:
             args += ["--network", "none"]
         args += ["--stop-timeout", "1", image.reference, "sleep", str(timeout_s)]

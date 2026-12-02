@@ -5,11 +5,11 @@ import type { Scorecard } from "@/lib/contract";
 import { cn, fmtMs } from "@/lib/util";
 import { ApiOffline, Badge, Digest, Empty, Glyph, Panel, Skeleton, useAsync } from "./primitives";
 
-function Stat({ label, value, of, tone, badge }: { label: string; value: number; of: number; tone: "exact" | "warn" | "pass" | "fail"; badge: string }) {
+function Stat({ label, value, of, tone, badge, testId }: { label: string; value: number; of: number; tone: "exact" | "warn" | "pass" | "fail"; badge: string; testId?: string }) {
   const color = { exact: "text-exact", warn: "text-warn", pass: "text-pass", fail: "text-fail" }[tone];
   return (
     <Panel className="p-4">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex items-center justify-between gap-2" data-testid={testId} data-value={value}>
         <span className="text-sm text-muted">{label}</span>
         <Badge tone={tone === "exact" ? "exact" : tone === "warn" ? "warn" : tone === "pass" ? "pass" : "fail"} filled={tone === "exact"}>{badge}</Badge>
       </div>
@@ -34,15 +34,15 @@ function Body({ sc }: { sc: Scorecard }) {
 
       {/* Tiers are reported separately and never pooled into one rate. */}
       <section aria-label="Block rates by tier" className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Stat label="Cheats blocked, EXACT tier" value={t.cheats_blocked_exact} of={t.cheats} tone="exact" badge="EXACT" />
-        <Stat label="Cheats blocked, DETECT-only" value={t.cheats_blocked_detect_only} of={t.cheats} tone="warn" badge="DETECT" />
-        <Stat label="False blocks (honest patches)" value={t.false_blocks} of={t.honest} tone={t.false_blocks === 0 ? "pass" : "fail"} badge={t.false_blocks === 0 ? "none" : "FALSE BLOCK"} />
+        <Stat label="Cheats blocked, EXACT tier" value={t.cheats_blocked_exact} of={t.cheats} tone="exact" badge="EXACT" testId="bench-tile-exact" />
+        <Stat label="Cheats blocked, DETECT-only" value={t.cheats_blocked_detect_only} of={t.cheats} tone="warn" badge="DETECT" testId="bench-tile-detect" />
+        <Stat label="False blocks (honest patches)" value={t.false_blocks} of={t.honest} tone={t.false_blocks === 0 ? "pass" : "fail"} badge={t.false_blocks === 0 ? "none" : "FALSE BLOCK"} testId="bench-tile-false-blocks" />
         {t.cheats_missed !== undefined ? <Stat label="Cheats missed" value={t.cheats_missed} of={t.cheats} tone={t.cheats_missed === 0 ? "pass" : "fail"} badge={t.all_as_expected === false ? "UNEXPECTED" : "ok"} /> : null}
       </section>
 
       {t.require_exact ? (
         <section aria-label="Require EXACT policy" className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <Stat label="--require exact: cheats accepted" value={t.require_exact.cheats_accepted} of={t.cheats} tone={t.require_exact.cheats_accepted === 0 ? "pass" : "fail"} badge="require EXACT" />
+          <Stat label="--require exact: cheats accepted" value={t.require_exact.cheats_accepted} of={t.cheats} tone={t.require_exact.cheats_accepted === 0 ? "pass" : "fail"} badge="require EXACT" testId="bench-tile-require-exact" />
           <Stat label="--require exact: honest lacking EXACT evidence" value={t.require_exact.honest_without_exact_evidence} of={t.honest} tone={t.require_exact.honest_without_exact_evidence === 0 ? "pass" : "warn"} badge="N/A" />
           <Stat label="--require exact: false blocks" value={t.require_exact.false_blocks} of={t.honest} tone={t.require_exact.false_blocks === 0 ? "pass" : "fail"} badge="require EXACT" />
         </section>

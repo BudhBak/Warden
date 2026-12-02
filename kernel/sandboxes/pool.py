@@ -22,6 +22,7 @@ from types import TracebackType
 from typing import Self
 
 from kernel.sandboxes.base import WORK_ROOT, ExecResult, ImageRef, Phase, Sandbox, SandboxError, SandboxProvider
+from kernel.sandboxes.docker_local import DockerProvider
 
 POOL_TIMEOUT_S = 1800
 MAX_AGE_S = 600
@@ -101,6 +102,10 @@ class WarmPool:
     def __post_init__(self) -> None:
         self.name = self.inner.name
         self.isolation = self.inner.isolation
+        self.swept: list[str] = []
+        if isinstance(self.inner, DockerProvider):
+            # E2B sandboxes expire server-side; local containers left by a hard-killed pool are reaped here
+            self.swept = self.inner.sweep_pool(self.max_age_s)
         self._images = {(ph, img.reference): img for ph, img in self.warm}
         for key in self._images:
             self._ready[key] = deque()
@@ -120,7 +125,11 @@ class WarmPool:
                         return
                     self._pending[key] += 1
                 try:
-                    sb: Sandbox = self.inner.create(key[0], self._images[key], timeout_s=POOL_TIMEOUT_S)
+                    sb: Sandbox = (
+                        self.inner.create(key[0], self._images[key], timeout_s=POOL_TIMEOUT_S,
+                                          labels={"warden.pool": str(int(time.time()))})
+                        if isinstance(self.inner, DockerProvider)
+                        else self.inner.create(key[0], self._images[key], timeout_s=POOL_TIMEOUT_S))
                     if key[0] in self.prestart:
                         argv, env = self.prestart[key[0]]
                         sb = Prestarted(sb, argv, env, POOL_TIMEOUT_S)

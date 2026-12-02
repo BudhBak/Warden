@@ -40,6 +40,8 @@ CREATE TABLE IF NOT EXISTS runs (
 -- Bring databases migrated before these columns existed up to date (idempotent).
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS ctx jsonb NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS patch_digest bytea;
+-- Added M5: the API token name that submitted the run (NULL for kernel/bench-submitted runs).
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS submitted_by text;
 CREATE INDEX IF NOT EXISTS runs_claim_idx ON runs (state, lease_until);
 
 CREATE TABLE IF NOT EXISTS patch_verdicts (   -- X7: worst-of-attempts, per patch digest
@@ -90,6 +92,15 @@ CREATE TABLE IF NOT EXISTS certificates (
   envelope      jsonb NOT NULL,               -- DSSE
   log_receipt   jsonb NOT NULL,               -- sidecar: {seq, entry_hash, checkpoint}
   created_at    timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS api_tokens (       -- M5: bearer tokens for the SaaS API; only sha256(token) is stored
+  token_id      uuid PRIMARY KEY,
+  name          text NOT NULL UNIQUE CHECK (name ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'),
+  token_sha256  bytea NOT NULL UNIQUE CHECK (octet_length(token_sha256) = 32),
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  last_used_at  timestamptz,
+  revoked_at    timestamptz
 );
 
 CREATE TABLE IF NOT EXISTS checkpoints (      -- also pushed to a public git repo per certified run
@@ -375,11 +386,14 @@ ALTER TABLE steps ENABLE ALWAYS TRIGGER steps_no_truncate;
 -- Privileges for warden_app (least privilege; owner keeps everything).
 -- ---------------------------------------------------------------------------------------------
 
-REVOKE ALL ON runs, patch_verdicts, steps, chain_head, events, certificates, checkpoints
+REVOKE ALL ON runs, patch_verdicts, steps, chain_head, events, certificates, checkpoints, api_tokens
   FROM PUBLIC, warden_app;
 
 GRANT SELECT, INSERT, UPDATE ON runs, steps, patch_verdicts TO warden_app;
 GRANT SELECT, INSERT ON events, certificates, checkpoints TO warden_app;
+-- api_tokens: no DELETE (revocation is a timestamp, kept for audit); hashes only ever leave via SELECT by hash.
+GRANT SELECT, INSERT ON api_tokens TO warden_app;
+GRANT UPDATE (last_used_at, revoked_at) ON api_tokens TO warden_app;
 -- chain_head: no grant at all; read through warden_chain_head(), written only by the trigger.
 
 REVOKE ALL ON FUNCTION

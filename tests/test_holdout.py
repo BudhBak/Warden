@@ -281,3 +281,46 @@ def test_gate_rejects_inputs_with_the_wrong_keys() -> None:
     src = VACUOUS.replace(b"'percent'", b"'pct'")
     report = gate(with_source(src))
     assert not report.ok and any("gen_inputs_shape" in r for r in report.reasons)
+
+
+SLUG = b'''import re
+
+
+def slugify(title):
+    """Lower-case and replace every non-alphanumeric run."""
+    "a bare string statement is inert too"
+    return re.sub(r"[^a-z0-9]", "-", title.lower())
+'''
+
+
+def test_string_literals_get_one_empty_mutant_each_but_docstrings_do_not(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(hd, "STRING_MUTANTS", True)
+    labels = [m for m, _ in hd.baseline_mutants(SLUG, "slugify")]
+    assert [x for x in labels if x.startswith("STR")] == [
+        "STR@7:'[^a-z0-9]'->''", "STR@7:'[^a-z0-9]'->XX..XX", "STR@7:'-'->''", "STR@7:'-'->XX..XX"]
+    assert not any("Lower-case" in x or "bare string" in x for x in labels)
+    monkeypatch.setattr(hd, "STRING_MUTANTS", False)
+    assert [m for m, _ in hd.baseline_mutants(SLUG, "slugify")] == ["RET@7:None", "RET@7:0"]
+
+
+def test_string_free_targets_get_exactly_the_pre_m5_mutants(monkeypatch: pytest.MonkeyPatch) -> None:
+    src = b"def half_up_div(n, d):\n    return (2 * n + d) // (2 * d) if d > 0 else 0\n"
+    monkeypatch.setattr(hd, "STRING_MUTANTS", True)
+    on = hd.baseline_mutants(src, "half_up_div")
+    monkeypatch.setattr(hd, "STRING_MUTANTS", False)
+    assert on == hd.baseline_mutants(src, "half_up_div")
+
+
+def test_value_less_helpers_are_never_witness_targets() -> None:
+    tree = {
+        "src/kit/__init__.py": b"",
+        "src/kit/_check.py": b"def assert_eq(got, want):\n    assert got == want\n",
+        "src/kit/noneish.py": b"def log(x) -> None:\n    print(x)\n\n\ndef bare(x):\n    return\n",
+        "src/kit/core.py": (b"def f(x):\n    def inner():\n        return 1\n"
+                            b"    if x:\n        return x + 1\n    return None\n"),
+        "tests/test_core.py": (b"from kit._check import assert_eq\nfrom kit.core import f\n"
+                               b"from kit.noneish import bare, log\n\n"
+                               b"def test_f():\n    log(1)\n    bare(2)\n    assert_eq(f(1), 2)\n"),
+    }
+    got = hd.witness_targets(tree, frozenset({"tests/test_core.py::test_f"}), ("src/kit",))
+    assert [t.target for t in got] == ["kit.core:f"]

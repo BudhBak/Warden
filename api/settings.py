@@ -6,6 +6,8 @@
 * ``WARDEN_DB_MIGRATE``     ``1`` runs ``kernel.db.migrate`` at startup (needs ``WARDEN_ADMIN_DATABASE_URL``
                             and ``WARDEN_APP_PASSWORD``).
 * ``WARDEN_LEASE_S``        run lease length in seconds (default 120; a heartbeat renews it every third).
+* ``WARDEN_AUTH``           ``token`` (default: ``POST /api/runs`` needs a bearer token) or ``off``.
+* ``WARDEN_RUNS_PER_MIN``   run submissions per token per minute (default 6).
 * ``WARDEN_MAX_ACTIVE_RUNS`` queued + running cap before ``POST /api/runs`` answers 503 (default 20).
 """
 
@@ -15,9 +17,18 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ORIGIN = "http://localhost:3000"
+
+
+def _auth(value: str | None) -> Literal["token", "off"]:
+    if value in (None, "token"):
+        return "token"
+    if value == "off":
+        return "off"
+    raise ValueError(f"WARDEN_AUTH must be 'token' or 'off', got {value!r}")
 
 
 @dataclass(frozen=True)
@@ -31,6 +42,8 @@ class Settings:
     sse_poll_s: float = 0.25
     sse_keepalive_s: float = 15.0
     max_active_runs: int = 20
+    auth: Literal["token", "off"] = "token"
+    runs_per_min: int = 6
     scorecard_path: Path = REPO_ROOT / "bench" / "results" / "scorecard.json"
 
     @classmethod
@@ -48,4 +61,6 @@ class Settings:
             migrate=get("WARDEN_DB_MIGRATE") == "1",
             lease_s=float(get("WARDEN_LEASE_S") or 120.0),
             max_active_runs=int(get("WARDEN_MAX_ACTIVE_RUNS") or 20),
+            auth=_auth(get("WARDEN_AUTH")),
+            runs_per_min=int(get("WARDEN_RUNS_PER_MIN") or 6),
         )

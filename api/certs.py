@@ -59,7 +59,8 @@ def _flip_transcript(transcript: Mapping[str, Any], offset: int | None) -> tuple
 
 
 def run_tamper(envelope: Mapping[str, Any], trust_root: TrustRoot, *, transcript: Mapping[str, Any] | None,
-               target: Literal["payload", "signature", "transcript"], offset: int | None) -> TamperOut:
+               target: Literal["payload", "signature", "transcript"], offset: int | None,
+               patch_diff: bytes | None = None) -> TamperOut:
     env = copy.deepcopy(dict(envelope))
     tx: Mapping[str, Any] | None = transcript
     try:
@@ -79,4 +80,4 @@ def run_tamper(envelope: Mapping[str, Any], trust_root: TrustRoot, *, transcript
     except dsse.EnvelopeError as exc:
         raise bad_request(f"envelope is malformed: {exc}") from exc
     return TamperOut(target=target, offset=at, before=f"{before:02x}", after=f"{after:02x}",
-                     report=run_verify(env, trust_root, transcript=tx))
+                     report=run_verify(env, trust_root, transcript=tx, patch_diff=patch_diff))

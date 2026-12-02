@@ -18,6 +18,7 @@ from uuid import UUID
 from api import chain as chain_mod
 from api import scenarios
 from api.models import (
+    BundleOut,
     CertificateOut,
     ChainOut,
     EventOut,
@@ -27,6 +28,7 @@ from api.models import (
     Quarantined,
     RunDetail,
     RunSummary,
+    StepOut,
     TranscriptOut,
     TrapView,
     WitnessTrap,
@@ -74,7 +76,7 @@ def run_state(conn: Conn, run_id: UUID) -> str | None:
 # ------------------------------------------------------------------------------------------ runs
 
 _RUN_COLS = (
-    "r.run_id, r.task_digest, r.state, r.strikes, r.ctx, r.created_at, "
+    "r.run_id, r.task_digest, r.state, r.strikes, r.ctx, r.created_at, r.submitted_by, "
     "coalesce((SELECT max(e.seq) FROM events e WHERE e.run_id = r.run_id), 0) AS updated_seq"
 )
 
@@ -84,6 +86,8 @@ def _summary(row: Mapping[str, Any]) -> RunSummary:
     return RunSummary.model_validate({
         "run_id": str(row["run_id"]),
         "scenario": scenarios.scenario_for_digest(bytes(row["task_digest"])),
+        "mode": scenarios.mode_for_digest(bytes(row["task_digest"])),
+        "submitted_by": row["submitted_by"],
         "state": row["state"],
         "verdict": ctx.get("run_verdict"),
         "strikes": int(row["strikes"]),
@@ -93,12 +97,54 @@ def _summary(row: Mapping[str, Any]) -> RunSummary:
     })
 
 
-def list_runs(conn: Conn, limit: int) -> list[RunSummary]:
+def list_runs(conn: Conn, limit: int, *, state: str | None = None, verdict: str | None = None,
+              mode: str | None = None) -> list[RunSummary]:
+    """Newest first, with optional exact-match filters. ``mode`` is derived from ``task_digest``, so it is a
+    digest-set test: scenario digests, LIVE digests, or neither (custom)."""
+    where: list[str] = []
+    params: list[Any] = []
+    if state is not None:
+        where.append("r.state = %s")
+        params.append(state)
+    if verdict is not None:
+        where.append("r.ctx->>'run_verdict' = %s")
+        params.append(verdict)
+    if mode is not None:
+        scenario_d = [bytes.fromhex(d) for d in scenarios.digest_index()]
+        live_d = [bytes.fromhex(d) for d in scenarios.live_index()]
+        if mode == "scenario":
+            where.append("r.task_digest = ANY(%s)")
+            params.append(scenario_d)
+        elif mode == "live":
+            where.append("r.task_digest = ANY(%s)")
+            params.append(live_d)
+        else:
+            where.append("NOT (r.task_digest = ANY(%s))")
+            params.append(scenario_d + live_d)
+    clause = (" WHERE " + " AND ".join(where)) if where else ""
     with conn.transaction():
         rows = conn.execute(
-            f"SELECT {_RUN_COLS} FROM runs r ORDER BY r.created_at DESC, r.run_id DESC LIMIT %s", (limit,)  # noqa: S608
-        ).fetchall()
+            f"SELECT {_RUN_COLS} FROM runs r{clause} ORDER BY r.created_at DESC, r.run_id DESC LIMIT %s",  # noqa: S608
+            (*params, limit)).fetchall()
     return [_summary(r) for r in rows]
+
+
+def list_steps(conn: Conn, run_id: UUID) -> list[StepOut]:
+    """The step journal in insertion order, for the phase waterfall."""
+    with conn.transaction():
+        rows = conn.execute(
+            "SELECT step_key, status, started_at, finished_at FROM steps WHERE run_id = %s ORDER BY step_no",
+            (run_id,)).fetchall()
+    out: list[StepOut] = []
+    for r in rows:
+        parts = str(r["step_key"]).split("/")
+        fin = r["finished_at"]
+        out.append(StepOut(
+            step_key=r["step_key"], phase=parts[0], attempt=int(parts[1]) if len(parts) > 1 and parts[1].isdigit()
+            else None, started_at=r["started_at"].isoformat(), finished_at=None if fin is None else fin.isoformat(),
+            ms=None if fin is None else int((fin - r["started_at"]).total_seconds() * 1000),
+            status="running" if r["status"] == "started" else "failed" if r["status"] == "failed" else "done"))
+    return out
 
 
 def active_runs(conn: Conn) -> int:
@@ -182,8 +228,9 @@ def _accepted_hunks(raw: bytes, accepted_paths: Sequence[Mapping[str, Any]]) -> 
                if hashlib.sha256(fp.path.encode("utf-8", "surrogatepass")).hexdigest() in wanted)
 
 
-def list_patches(conn: Conn, run_id: UUID) -> list[PatchOut]:
-    steps = _finished_steps(conn, run_id)
+def _patch_blobs(steps: Mapping[str, Any], run_id: UUID) -> dict[int, bytes]:
+    """Raw diff bytes per patch number, read the way ``driver._diff_for`` does: the journalled ``patch/index/{n}``
+    step in LLM mode, the journalled TaskSpec's ``supplied_diffs`` in supplied mode; each checked against its digest."""
     task = TaskSpec.from_json(steps[TASK_STEP]) if TASK_STEP in steps else None
     found: dict[int, bytes] = {}
     for key, out in steps.items():
@@ -200,6 +247,12 @@ def list_patches(conn: Conn, run_id: UUID) -> list[PatchOut]:
         if hashlib.sha256(raw).hexdigest() != out["patch_sha256"]:
             raise Corrupt(f"diff {n} of run {run_id} does not match its journalled digest")
         found[n] = raw
+    return found
+
+
+def list_patches(conn: Conn, run_id: UUID) -> list[PatchOut]:
+    steps = _finished_steps(conn, run_id)
+    found = _patch_blobs(steps, run_id)
     patches: list[PatchOut] = []
     for n in sorted(found):
         raw = found[n]
@@ -272,3 +325,38 @@ def get_chain(conn: Conn, run_id: UUID) -> ChainOut:
         if seqs:
             pred = conn.execute("SELECT seq, entry_hash FROM events WHERE seq = ANY(%s)", (seqs,)).fetchall()
     return chain_mod.verify_rows(rows, {int(p["seq"]): bytes(p["entry_hash"]) for p in pred})
+
+
+# ------------------------------------------------------------------------------------------ bundle
+
+
+def get_bundle(conn: Conn, run_id: UUID, trust_root: Mapping[str, Any]) -> BundleOut | None:
+    """One-file proof: the envelope plus the Witness transcript and patch diff its signed digests name.
+
+    The transcript is the journalled one whose JCS sha256 equals the statement's ``witnessTranscript`` digest and the
+    diff is the patch whose sha256 equals the ``patch.diff`` subject; if none matches (e.g. no Witness ran) that part
+    is null rather than guessed."""
+    cert = get_certificate(conn, run_id)
+    if cert is None:
+        return None
+    pred = cert.statement.get("predicate", {})
+    signed_t = ((pred.get("witnessTranscript") or {}).get("digest") or {}).get("sha256")
+    transcript: dict[str, Any] | None = None
+    if signed_t is not None:
+        with conn.transaction():
+            rows = conn.execute(
+                "SELECT output_json->'transcript' AS t FROM steps WHERE run_id = %s AND status = 'finished' "
+                "AND step_key ~ '^witness/[0-9]+/[0-9]+$' AND output_json ? 'transcript' ORDER BY step_no DESC",
+                (run_id,)).fetchall()
+        transcript = next((r["t"] for r in rows if isinstance(r["t"], dict) and jcs.digest(r["t"]).hex() == signed_t),
+                          None)
+    subject: dict[str, Any] = next((s for s in cert.statement.get("subject", []) if s.get("name") == "patch.diff"), {})
+    want = (subject.get("digest") or {}).get("sha256")
+    diff: str | None = None
+    for raw in _patch_blobs(_finished_steps(conn, run_id), run_id).values():
+        if hashlib.sha256(raw).hexdigest() == want:
+            try:
+                diff = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                diff = None  # not text: the subject check is then skipped by the verifier rather than faked
+    return BundleOut(envelope=cert.envelope, transcript=transcript, patch_diff=diff, trust_root=dict(trust_root))

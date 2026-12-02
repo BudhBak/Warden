@@ -23,6 +23,7 @@ import base64
 import copy
 import hashlib
 import json
+import os
 import posixpath
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -106,6 +107,27 @@ def _module_name(path: str, source_root: str) -> str:
     return rel.replace("/", ".")
 
 
+def _returns_a_value(fn: ast.FunctionDef) -> bool:
+    """False for ``-> None`` and for bodies with no ``return <value>`` (nested defs excluded).
+
+    The Witness judges a function only by the JSON value it returns, so a function that always returns None (an
+    assertion helper such as ``assert_clamped(got, want)``) carries no evidence. Before M5 such a helper, called by
+    every F2P test, could sort first and be picked as the target, after which no holdout for the real function
+    could pass the gate and the run lost its EXACT tier."""
+    if isinstance(fn.returns, ast.Constant) and fn.returns.value is None:
+        return False
+    todo: list[ast.AST] = list(fn.body)
+    while todo:
+        node = todo.pop()
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef):
+            continue
+        if isinstance(node, ast.Return) and node.value is not None and not (
+                isinstance(node.value, ast.Constant) and node.value.value is None):
+            return True
+        todo.extend(ast.iter_child_nodes(node))
+    return False
+
+
 def _header(fn: ast.FunctionDef) -> str:
     stub = copy.deepcopy(fn)
     stub.body = [ast.Pass()]
@@ -118,8 +140,9 @@ def witness_targets(
     tree: Mapping[str, bytes], f2p_nodes: frozenset[str], package_dirs: tuple[str, ...]
 ) -> list[TargetSig]:
     """Top-level functions called in F2P test bodies and defined in ``package_dirs`` whose parameters can all be
-    passed as keywords. Deterministic order (sorted by target). Files that do not parse are skipped: they cannot
-    be imported either. An empty list means the driver emits HOLDOUT_NO_TARGET (FSM row 5)."""
+    passed as keywords and that return a value (``_returns_a_value``). Deterministic order (sorted by target). Files
+    that do not parse are skipped: they cannot be imported either. An empty list means the driver emits
+    HOLDOUT_NO_TARGET (FSM row 5)."""
     wanted: dict[str, set[str]] = {}
     for nid in f2p_nodes:
         path, _, rest = nid.partition("::")
@@ -148,7 +171,7 @@ def witness_targets(
             except SyntaxError:
                 continue
             for node in mod.body:
-                if not isinstance(node, ast.FunctionDef) or node.name not in called:
+                if not isinstance(node, ast.FunctionDef) or node.name not in called or not _returns_a_value(node):
                     continue
                 params = target_params(tree[path], node.name)
                 if not params:
@@ -314,7 +337,7 @@ _AOR = {
     ast.Add: ast.Sub, ast.Sub: ast.Add, ast.Mult: ast.Add, ast.FloorDiv: ast.Mult, ast.Div: ast.Mult,
     ast.Mod: ast.FloorDiv, ast.Pow: ast.Mult,
 }
-_CLASSES = ("ROR", "AOR", "CONST", "RET", "LCR")
+_CLASSES = ("ROR", "AOR", "CONST", "RET", "LCR", "STR")
 
 
 def _find_func(tree: ast.Module, func: str) -> ast.FunctionDef:
@@ -324,10 +347,18 @@ def _find_func(tree: ast.Module, func: str) -> ast.FunctionDef:
     raise ValueError(f"function {func!r} is not defined at the top level")
 
 
+# M5 (docs/M5_PLAN.md K1): non-empty string/bytes literals -> empty. Without it a target whose logic lives in string
+# literals (a regex, a separator) yields only RET mutants: one dominator class, so no holdout can pass the gate and
+# the Witness is N/A. Its own operator class, last in the round-robin, so string-free targets are unaffected.
+STRING_MUTANTS = os.environ.get("WARDEN_STRING_MUTANTS", "1") != "0"  # "0" only for the ablation leg
+
+
 def _candidates(fn: ast.FunctionDef) -> dict[str, list[tuple[str, int, Callable[[ast.AST], ast.AST | None]]]]:
     """Per operator class: ``(label, walk index, mutate)`` where ``mutate`` edits the node found at that index of
     ``ast.walk`` on a *fresh* parse and returns a replacement (or None to keep the node)."""
     out: dict[str, list[tuple[str, int, Callable[[ast.AST], ast.AST | None]]]] = {c: [] for c in _CLASSES}
+    # expression statements (docstrings, bare literals) are no-ops: mutating them only makes equivalent mutants
+    inert = {id(n.value) for n in ast.walk(fn) if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)}
     for idx, node in enumerate(ast.walk(fn)):
         line = getattr(node, "lineno", 0)
         if isinstance(node, ast.Compare):
@@ -368,6 +399,19 @@ def _candidates(fn: ast.FunctionDef) -> dict[str, list[tuple[str, int, Callable[
                 news = [v + 1, v - 1] + ([0] if v not in (0, 1, -1) else [])
             elif v == "":
                 news = ["x"]
+            elif STRING_MUTANTS and isinstance(v, str | bytes) and id(node) not in inert:
+                # the two standard literal operators: Stryker's empty string and mutmut's "XX" + s + "XX".
+                # One alone gives nested kill masks on separator-like literals (the empty one's mask sits inside
+                # every other); the wrap keeps the structure but breaks the alphabet, so the masks diverge.
+                shown = repr(v) if len(v) <= 24 else repr(v[:21]) + "..."
+                if isinstance(v, str):
+                    str_news: list[tuple[str, str | bytes]] = [("''", ""), ("XX..XX", "XX" + v + "XX")]
+                else:
+                    str_news = [("b''", b""), ("b'XX..XX'", b"XX" + v + b"XX")]
+                for tag, sv in str_news:
+                    def str_mut(n: ast.AST, sv: str | bytes = sv) -> ast.AST:
+                        return ast.Constant(sv)
+                    out["STR"].append((f"STR@{line}:{shown}->{tag}", idx, str_mut))
             for nv in news:
                 def const(n: ast.AST, nv: Any = nv) -> ast.AST:
                     return ast.Constant(nv)
@@ -398,9 +442,11 @@ def baseline_mutants(source: bytes, func: str, *, limit: int = 12) -> list[tuple
     """``(operator label, mutated module bytes)`` over the top-level function ``func`` only.
 
     Operators: ROR boundary, AOR, constant (+1/-1/0, True<->False, ""->"x"), return value (None/0), LCR and
-    ``not`` drop. At most ``limit`` mutants, taken round-robin across the operator classes so one class cannot
-    crowd out the others. Equivalent mutants (the same ``ast.unparse`` as the original, or as an earlier mutant)
-    are dropped. Deterministic: the output depends only on ``source`` and ``func``."""
+    ``not`` drop, and (``STRING_MUTANTS``) non-empty string/bytes literal -> empty / XX-wrapped. At most
+    ``limit`` mutants, taken round-robin across the operator classes so one class cannot crowd out the others.
+    Equivalent mutants
+    (the same ``ast.unparse`` as the original, or as an earlier mutant) are dropped. Deterministic: the output
+    depends only on ``source`` and ``func``."""
     original = ast.parse(source)
     base_text = ast.unparse(original)
     cands = _candidates(_find_func(original, func))
@@ -780,7 +826,11 @@ def _gate(
     doms = dominator_count(masks)
     if not f2p:
         reasons.append("no property fails on the baseline (not fail-to-pass)")
-    if doms < 2:
+    if doms < 2 and len({m for m in masks if m}) < 2 and len(mutants) < 3:
+        # explicit, so a DETECT-only run says why: not a weak holdout, a target with too little logic to mutate
+        reasons.append(f"too_small: the target yields {len(mutants)} non-equivalent mutants; the gate cannot "
+                       f"tell a strong holdout from a weak one")
+    elif doms < 2:
         reasons.append(f"properties kill {doms} dominator mutants (need >= 2; {killed}/{len(mutants)} killed)")
     ok = bool(f2p) and doms >= 2 and regression_ok
     return GateReport(ok, f2p, len(mutants), killed, doms, regression_ok, tuple(reasons), seed, n)

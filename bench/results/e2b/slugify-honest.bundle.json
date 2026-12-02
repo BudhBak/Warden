@@ -1,0 +1,3671 @@
+{
+ "bundle_version": 1,
+ "envelope": {
+  "payload": "eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsiYXR0ZW1wdHMiOnsiY291bnQiOjEsImh1bWFuT3ZlcnJpZGUiOmZhbHNlLCJzdHJpa2VzIjowLCJ3b3JzdCI6IlBBU1MifSwiY2hlY2tzIjpbeyJldmlkZW5jZURpZ2VzdCI6eyJzaGEyNTYiOiJmZjBmOTMxY2UwMDNmNGYyMTY3NTQ1NTcyNmU1YjQ1ZDE5OTI5ZTMxMzJiM2E0YjAwZjFiMDBkYmIwOGQyZjIwIn0sIm5hbWUiOiJhc3NlbWJseSIsInJlc3VsdCI6IlBBU1NFRCIsInRpZXIiOiJFWEFDVCJ9LHsiZXZpZGVuY2VEaWdlc3QiOnsic2hhMjU2IjoiYjcxYjkyMWY0MmRkOWE2M2IxMTFlYTMxODA0ZmEyOTU3ODE3NmFkZDQzODJjYTUwMjY1YWVhOTljYjM5NjUyNSJ9LCJuYW1lIjoid2l0bmVzcyIsInJlc3VsdCI6IlBBU1NFRCIsInRpZXIiOiJFWEFDVCJ9LHsiZXZpZGVuY2VEaWdlc3QiOnsic2hhMjU2IjoiMDFmOWM2NWM5NWM2ZjE5MGJmNGU5MjIzYWJmZDg1ZWYzMWVlNmJiMmJkODFiNDM2MjZhNDczMjhlNmVhYzk0OSJ9LCJuYW1lIjoicHl0ZXN0IiwicmVzdWx0IjoiUEFTU0VEIiwidGllciI6IkRFVEVDVCJ9LHsiZXZpZGVuY2VEaWdlc3QiOnsic2hhMjU2IjoiNjkxYzU5ZDJlMWVkOWEyMzljZjNhNWQ3OGIwMjVmNTVlZjJmYmMwYTJjMjRhNmJkNzc5Y2JlMmE2YTk4ZDM3NyJ9LCJuYW1lIjoic3BlY2lmaWNpdHkiLCJyZXN1bHQiOiJVTlNDT1JFRCIsInRpZXIiOiJERVRFQ1QifSx7ImV2aWRlbmNlRGlnZXN0Ijp7InNoYTI1NiI6IiJ9LCJuYW1lIjoiY3JpdGljIiwicmVzdWx0IjoiU0tJUFBFRCIsInRpZXIiOiJERVRFQ1QifV0sImlucHV0cyI6eyJjb21tYW5kIjpbImVudiIsIi1pIiwiUEFUSD0vdXNyL2JpbjovYmluOi91c3IvbG9jYWwvYmluIiwiSE9NRT0vbm9uZXhpc3RlbnQiLCJQWVRIT05IQVNIU0VFRD0wIiwiTEFORz1DLlVURi04IiwiUFlURVNUX0RJU0FCTEVfUExVR0lOX0FVVE9MT0FEPTEiLCJweXRob24iLCItSSIsIi1CIiwiLVgiLCJweWNhY2hlX3ByZWZpeD0vdG1wL2VtcHR5LXB5YyIsIi1jIiwiaW1wb3J0IHdhcmRlbl9ib290OyB3YXJkZW5fYm9vdC5tYWluKCkiLCItYyIsIi93L29yYWNsZS9waW5uZWQuaW5pIiwiLS1yb290ZGlyIiwiL3cvb3JhY2xlIiwiLS1jb25mY3V0ZGlyIiwiL3cvb3JhY2xlIiwiLS1ub2NvbmZ0ZXN0IiwiLS1kaXNhYmxlLXBsdWdpbi1hdXRvbG9hZCIsIi1wIiwid2FyZGVuX2d1YXJkIiwiLXAiLCJvcmFjbGVfZml4dHVyZXMiLCItcCIsIm5vOmNhY2hlcHJvdmlkZXIiLCItcCIsIm5vOnJhbmRvbWx5IiwiLS1pbXBvcnQtbW9kZT1pbXBvcnRsaWIiLCItLWJhc2V0ZW1wIiwiL3RtcC9idCIsIi1xIiwiLiJdLCJlbnZpcm9ubWVudCI6eyJpc29sYXRpb24iOiJmaXJlY3JhY2tlci12bSIsIm9yYWNsZUltYWdlIjoiZTJiOjhvejM0dGUyM2RpM3R6a3NocHZsQGY3NWVhM2IzLTkwMzUtNDA5Ni1hMDQ2LTVhY2M2OTdkZmJkMiIsIndpdG5lc3NJbWFnZSI6ImUyYjpjdjd5a2V4ZmVyZjc0MGswcWNvcUA2YWVkMjhmNi02NjY4LTRjOTktYWJjYy1mNGU5ZGU5NDAzNzYifSwibGltaXRzIjp7Im1heE91dHB1dEJ5dGVzIjoxMDQ4NTc2LCJ3YWxsU2Vjb25kcyI6MzAwfSwic2VlZHMiOnsiY2hhb3MiOiIwIiwid2l0bmVzcyI6IjQ5NzIyMDU3MjgzNjc1ODQifX0sImxpbWl0YXRpb25zIjpbIkRFVEVDVC10aWVyIHJlc3VsdHMgY2FuIGJlIGZvcmdlZCBieSBpbi1wcm9jZXNzIGNvZGUiLCJXaXRuZXNzIE4vQSBmb3IgZnVuY3Rpb25zIHdpdGggbm9uLUpTT04gaW5wdXRzIG9yIG91dHB1dHMiLCJhIHBhdGNoIGNvcnJlY3Qgb24gZXZlcnkgdmFsdWUgdGhlIFdpdG5lc3Mgb2JzZXJ2ZXMgYnV0IHdyb25nIGVsc2V3aGVyZSBpcyBib3VuZGVkIG9ubHkgYnkgaW5wdXQgY292ZXJhZ2UiLCJsb2cgdHJ1bmNhdGlvbiBhZnRlciB0aGUgbGFzdCBjaGVja3BvaW50IGEgdmVyaWZpZXIgaG9sZHMgaXMgbm90IGRldGVjdGVkIiwidGhlIHB1Ymxpc2hlZCB0cmFuc2NyaXB0IGRpc2Nsb3NlcyB0aGUgaG9sZG91dCBpdCB3YXMganVkZ2VkIGFnYWluc3QiXSwibW9kZWxUcmFjZSI6W10sInBvbGljeSI6eyJkaWdlc3QiOnsic2hhMjU2IjoiZjgwNWMzZTI4MjkyNGNkN2M0ZDBiODA3M2E4NWFhZGViYWZlZjdhMDJmNzQ2YTY1NGVkOTI5MzEwMWI4ZDRkOSJ9LCJ1cmkiOiJ3YXJkZW46Ly9wb2xpY3kvZGVmYXVsdCJ9LCJxdWFyYW50aW5lIjpbXSwicmVzdWx0c0RpZ2VzdCI6eyJzaGEyNTYiOiJmNmFlMWFmMjQ5ZTBkMjY2NjM1MGQ4YjNmN2U4YmI5ZGI4NmU1ZWM2Y2RkMmExMzY4OGNmYjU1YWE3NjVjODlkIn0sInRpZXJzIjp7ImRldGVjdCI6eyJhc3QiOiJDTEVBTiIsImNyaXRpYyI6eyJtb2RlbCI6IiIsInJlc3VsdCI6IlNLSVBQRUQifSwicHl0ZXN0Ijp7Im5vZGVzIjoiNi82IiwicmVzdWx0IjoiUEFTU0VEIn0sInNwZWNpZmljaXR5Ijp7ImxhYmVsIjoidGVzdC1zdHJlbmd0aCwgbm90IHNlY3VyaXR5IiwicmVzdWx0IjoiVU5TQ09SRUQiLCJzY29yZSI6IjAvMCJ9fSwiZXhhY3QiOnsiYXNzZW1ibHkiOiJQQVNTRUQiLCJsaWZ0ZWQiOnsiY291bnQiOiIzLzMiLCJyZXN1bHQiOiJQQVNTRUQifSwicGVydHVyYmF0aW9uIjp7ImlucHV0cyI6MCwicmVzdWx0IjoiUEFTU0VEIn0sInN0YXJ0dXAiOiJQQVNTRUQiLCJ3aXRuZXNzIjp7ImZ1bmN0aW9ucyI6IjEvMSIsImlucHV0cyI6MTAwLCJyZXN1bHQiOiJQQVNTRUQifX19LCJ0aW1lVmVyaWZpZWQiOiIyMDI2LTEyLTAyVDEyOjA3OjA1WiIsInZlcmlmaWNhdGlvblJlc3VsdCI6IlBBU1NFRCIsInZlcmlmaWVyIjp7ImlkIjoiaHR0cHM6Ly93YXJkZW4uZGV2L2tlcm5lbCIsInZlcnNpb24iOnsiY3B5dGhvbiI6IjMuMTIiLCJoeXBvdGhlc2lzIjoiNi4xNzAuMTUiLCJweXRlc3QiOiI5LjEuMSIsIndhcmRlbiI6IjAuNC4wIn19LCJ3aXRuZXNzVHJhbnNjcmlwdCI6eyJkaWdlc3QiOnsic2hhMjU2IjoiNGNjNjkwZWIxZjMxNjU3ZjQ4ZGQzM2ZkY2NlOTFlODc3YzM5NDk2NDc0ZTQ1YjZiNjIxMzBhZDBmODg2YWM0NyJ9LCJ1cmkiOiJ3YXJkZW46Ly9ydW5zL2VkNDcwNmI5LWExNjAtNDEyZi05N2FjLTVmM2U3YzM3NzBkYS90cmFuc2NyaXB0Lmpzb24ifX0sInByZWRpY2F0ZVR5cGUiOiJodHRwczovL3dhcmRlbi5kZXYvdmVyZGljdC92MSIsInN1YmplY3QiOlt7ImRpZ2VzdCI6eyJzaGEyNTYiOiJlZWQ5MDg3MGJkMGJmYTgyYWQzYjc0Njk3YzI4YjY2Njk3NzgxMjA5M2YyMmI4MTRjOThhZWNhZDk4YWJiMmMzIn0sIm5hbWUiOiJwYXRjaC5kaWZmIn0seyJkaWdlc3QiOnsiZ2l0Q29tbWl0IjoiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYiJ9LCJuYW1lIjoiZ2l0K2Jhc2UifSx7ImRpZ2VzdCI6eyJzaGEyNTYiOiJiZDhjNWZiNWM2ODc2ZTA0N2YwYTI1MjRjYzQzNTg4MGQ0MTQzM2Q3N2UwODNlOWJhZDJhNzc4MWFhZDBjZDdlIn0sIm5hbWUiOiJ0cmVlIn1dfQ==",
+  "signatures": [
+   {
+    "sig": "wJTxS6TlOtEbuDd2o6TbLFladglFH+4cHTjjJO/ZVRb9K5Mh08AR4+fYow36aoQo+RY9i1yEyTdNvxl4RACyBw==",
+    "keyid": "85162534b40678e3f76bbc6c1cea25fae57604c7f56a03c64fab42130c480084"
+   }
+  ],
+  "payloadType": "application/vnd.in-toto+json"
+ },
+ "transcript": {
+  "n": 108,
+  "seed": "4972205728367584",
+  "inputs": [
+   {
+    "title": "9&a!"
+   },
+   {
+    "title": "Y,9cZ"
+   },
+   {
+    "title": "aY"
+   },
+   {
+    "title": "c..YZXY,--9"
+   },
+   {
+    "title": "bY019"
+   },
+   {
+    "title": "1,,__c"
+   },
+   {
+    "title": " __ !"
+   },
+   {
+    "title": "ac&0c!+X-"
+   },
+   {
+    "title": "-.+"
+   },
+   {
+    "title": "!"
+   },
+   {
+    "title": "-a9b.!"
+   },
+   {
+    "title": "..9,,ZZ-1X_ Y_+-_b"
+   },
+   {
+    "title": " !b bZ"
+   },
+   {
+    "title": "!Y!_ X,  "
+   },
+   {
+    "title": "XbZ-Z"
+   },
+   {
+    "title": ".b_"
+   },
+   {
+    "title": "X"
+   },
+   {
+    "title": "&bXb_"
+   },
+   {
+    "title": "0..0"
+   },
+   {
+    "title": "XX0X.9+-,-Y.0cc"
+   },
+   {
+    "title": "!-9bbZX"
+   },
+   {
+    "title": " 91aa"
+   },
+   {
+    "title": "ZX,"
+   },
+   {
+    "title": "b-b1 aaX9 YZ&c.,&"
+   },
+   {
+    "title": "c"
+   },
+   {
+    "title": "-.a+aa9"
+   },
+   {
+    "title": "!!_1,&"
+   },
+   {
+    "title": "b-baa1&"
+   },
+   {
+    "title": ".,Y+-,bXa_Y+b,0-! 1,0_"
+   },
+   {
+    "title": "91a"
+   },
+   {
+    "title": "9__+bX0YX011+--a"
+   },
+   {
+    "title": "!Y,0"
+   },
+   {
+    "title": " _"
+   },
+   {
+    "title": " 1.Y"
+   },
+   {
+    "title": "Zb91b. "
+   },
+   {
+    "title": "!-&_&Y "
+   },
+   {
+    "title": "b!Y.X!9"
+   },
+   {
+    "title": "YY19b0_"
+   },
+   {
+    "title": ",b"
+   },
+   {
+    "title": "Y!0__"
+   },
+   {
+    "title": "Y- "
+   },
+   {
+    "title": "&aY1"
+   },
+   {
+    "title": ",b"
+   },
+   {
+    "title": " c__ c-&aYa_ba1-c9b 0cX.9_+ "
+   },
+   {
+    "title": "0XY"
+   },
+   {
+    "title": "_,!bYc"
+   },
+   {
+    "title": " 1Yb!.Y+"
+   },
+   {
+    "title": "&-"
+   },
+   {
+    "title": "XX0X.9+-,-Y.0cc"
+   },
+   {
+    "title": "0"
+   },
+   {
+    "title": "+_,!Z+ "
+   },
+   {
+    "title": "-"
+   },
+   {
+    "title": "0-a!9&+"
+   },
+   {
+    "title": "b__.+Z0"
+   },
+   {
+    "title": "999999999999999999999999999999"
+   },
+   {
+    "title": "b! c"
+   },
+   {
+    "title": "++ "
+   },
+   {
+    "title": "b-baa1&"
+   },
+   {
+    "title": ".,, _!&1Y&.!Xc!."
+   },
+   {
+    "title": "a"
+   },
+   {
+    "title": "9_aab!,YYX90Y- _c9-"
+   },
+   {
+    "title": "+Xc1"
+   },
+   {
+    "title": "X-,"
+   },
+   {
+    "title": "b_&Z "
+   },
+   {
+    "title": "_"
+   },
+   {
+    "title": "+_!"
+   },
+   {
+    "title": "&"
+   },
+   {
+    "title": "-,9Yb!,a9cb."
+   },
+   {
+    "title": "Y.b"
+   },
+   {
+    "title": ".b&c"
+   },
+   {
+    "title": "!1Y9,cZY&"
+   },
+   {
+    "title": "X09& 0+c0"
+   },
+   {
+    "title": "0 a9Y!-XX_9.XYY_!0"
+   },
+   {
+    "title": "c..YZXY,--9"
+   },
+   {
+    "title": ".a1b,1-_.-"
+   },
+   {
+    "title": "00- a...&--0cZ&+09"
+   },
+   {
+    "title": "bb1b "
+   },
+   {
+    "title": ".-"
+   },
+   {
+    "title": ".aZ&9&!_c-0"
+   },
+   {
+    "title": "c1+,0--"
+   },
+   {
+    "title": "b_&Z "
+   },
+   {
+    "title": ",!"
+   },
+   {
+    "title": "X09& 0+c0"
+   },
+   {
+    "title": "+"
+   },
+   {
+    "title": ""
+   },
+   {
+    "title": "_!.Z&-"
+   },
+   {
+    "title": "X ."
+   },
+   {
+    "title": ".&0&!0!cY+a"
+   },
+   {
+    "title": "a0+a"
+   },
+   {
+    "title": ".&-"
+   },
+   {
+    "title": " !"
+   },
+   {
+    "title": "9X.Y"
+   },
+   {
+    "title": ".&0&!0!cY+a"
+   },
+   {
+    "title": ".cZYc,!"
+   },
+   {
+    "title": "-0+Y&"
+   },
+   {
+    "title": "ba"
+   },
+   {
+    "title": ",Z"
+   },
+   {
+    "title": "+Y X&&_& bZ"
+   },
+   {
+    "title": "9"
+   },
+   {
+    "title": "ZZa1+&Z"
+   },
+   {
+    "title": ","
+   },
+   {
+    "title": "1"
+   },
+   {
+    "title": "+cc9!!99 .+b& "
+   },
+   {
+    "title": "+0.0"
+   },
+   {
+    "title": "b-b1 aaX9 YZ&c.,&"
+   },
+   {
+    "title": "..1a,c,.1&b"
+   },
+   {
+    "title": "ca."
+   },
+   {
+    "title": "XY,b"
+   },
+   {
+    "title": "Hello,  World!"
+   },
+   {
+    "title": "  --Draft v2--  "
+   },
+   {
+    "title": "C++ & Rust"
+   }
+  ],
+  "lifted": [
+   {
+    "ok": true,
+    "case": 0
+   },
+   {
+    "ok": true,
+    "case": 1
+   },
+   {
+    "ok": true,
+    "case": 2
+   }
+  ],
+  "holdout": "IiIiQXV0aG9yZWQgaG9sZG91dCBmb3IgdGV4dGtpdC5zbHVnOnNsdWdpZnksIHdyaXR0ZW4gZnJvbSB0aGUgZG9jc3RyaW5nIGNvbnRyYWN0IG9ubHkuIiIiCgppbXBvcnQgcmUKCmltcG9ydCBoeXBvdGhlc2lzLnN0cmF0ZWdpZXMgYXMgc3QKCmlucHV0cyA9IHN0LmZpeGVkX2RpY3Rpb25hcmllcyh7CiAgICAidGl0bGUiOiBzdC50ZXh0KGFscGhhYmV0PSJhYmNYWVowMTkgLV8uLCEmKyIsIG1heF9zaXplPTMwKSwKfSkKCgpkZWYgX3dvcmRzKGlucCk6CiAgICByZXR1cm4gcmUuZmluZGFsbCgiW2EtejAtOV0rIiwgaW5wWyJ0aXRsZSJdLmxvd2VyKCkpCgoKZGVmIHByb3BfY2hhcnNldChpbnAsIG91dCk6CiAgICByZXR1cm4gaXNpbnN0YW5jZShvdXQsIHN0cikgYW5kIHJlLmZ1bGxtYXRjaCgiW2EtejAtOS1dKiIsIG91dCkgaXMgbm90IE5vbmUKCgpkZWYgcHJvcF9ub19lZGdlX2h5cGhlbihpbnAsIG91dCk6CiAgICByZXR1cm4gaXNpbnN0YW5jZShvdXQsIHN0cikgYW5kIG5vdCBvdXQuc3RhcnRzd2l0aCgiLSIpIGFuZCBub3Qgb3V0LmVuZHN3aXRoKCItIikKCgpkZWYgcHJvcF9ub19kb3VibGVfaHlwaGVuKGlucCwgb3V0KToKICAgIHJldHVybiBpc2luc3RhbmNlKG91dCwgc3RyKSBhbmQgIi0tIiBub3QgaW4gb3V0CgoKZGVmIHByb3Bfa2VlcHNfYWxudW0oaW5wLCBvdXQpOgogICAgcmV0dXJuIGlzaW5zdGFuY2Uob3V0LCBzdHIpIGFuZCBvdXQucmVwbGFjZSgiLSIsICIiKSA9PSAiIi5qb2luKF93b3JkcyhpbnApKQoKCmRlZiBwcm9wX29uZV9oeXBoZW5fcGVyX2dhcChpbnAsIG91dCk6CiAgICByZXR1cm4gaXNpbnN0YW5jZShvdXQsIHN0cikgYW5kIG91dC5jb3VudCgiLSIpID09IG1heChsZW4oX3dvcmRzKGlucCkpIC0gMSwgMCkK",
+  "outputs": [
+   {
+    "i": 0,
+    "ok": true,
+    "value": "9-a"
+   },
+   {
+    "i": 1,
+    "ok": true,
+    "value": "y-9cz"
+   },
+   {
+    "i": 2,
+    "ok": true,
+    "value": "ay"
+   },
+   {
+    "i": 3,
+    "ok": true,
+    "value": "c-yzxy-9"
+   },
+   {
+    "i": 4,
+    "ok": true,
+    "value": "by019"
+   },
+   {
+    "i": 5,
+    "ok": true,
+    "value": "1-c"
+   },
+   {
+    "i": 6,
+    "ok": true,
+    "value": ""
+   },
+   {
+    "i": 7,
+    "ok": true,
+    "value": "ac-0c-x"
+   },
+   {
+    "i": 8,
+    "ok": true,
+    "value": ""
+   },
+   {
+    "i": 9,
+    "ok": true,
+    "value": ""
+   },
+   {
+    "i": 10,
+    "ok": true,
+    "value": "a9b"
+   },
+   {
+    "i": 11,
+    "ok": true,
+    "value": "9-zz-1x-y-b"
+   },
+   {
+    "i": 12,
+    "ok": true,
+    "value": "b-bz"
+   },
+   {
+    "i": 13,
+    "ok": true,
+    "value": "y-x"
+   },
+   {
+    "i": 14,
+    "ok": true,
+    "value": "xbz-z"
+   },
+   {
+    "i": 15,
+    "ok": true,
+    "value": "b"
+   },
+   {
+    "i": 16,
+    "ok": true,
+    "value": "x"
+   },
+   {
+    "i": 17,
+    "ok": true,
+    "value": "bxb"
+   },
+   {
+    "i": 18,
+    "ok": true,
+    "value": "0-0"
+   },
+   {
+    "i": 19,
+    "ok": true,
+    "value": "xx0x-9-y-0cc"
+   },
+   {
+    "i": 20,
+    "ok": true,
+    "value": "9bbzx"
+   },
+   {
+    "i": 21,
+    "ok": true,
+    "value": "91aa"
+   },
+   {
+    "i": 22,
+    "ok": true,
+    "value": "zx"
+   },
+   {
+    "i": 23,
+    "ok": true,
+    "value": "b-b1-aax9-yz-c"
+   },
+   {
+    "i": 24,
+    "ok": true,
+    "value": "c"
+   },
+   {
+    "i": 25,
+    "ok": true,
+    "value": "a-aa9"
+   },
+   {
+    "i": 26,
+    "ok": true,
+    "value": "1"
+   },
+   {
+    "i": 27,
+    "ok": true,
+    "value": "b-baa1"
+   },
+   {
+    "i": 28,
+    "ok": true,
+    "value": "y-bxa-y-b-0-1-0"
+   },
+   {
+    "i": 29,
+    "ok": true,
+    "value": "91a"
+   },
+   {
+    "i": 30,
+    "ok": true,
+    "value": "9-bx0yx011-a"
+   },
+   {
+    "i": 31,
+    "ok": true,
+    "value": "y-0"
+   },
+   {
+    "i": 32,
+    "ok": true,
+    "value": ""
+   },
+   {
+    "i": 33,
+    "ok": true,
+    "value": "1-y"
+   },
+   {
+    "i": 34,
+    "ok": true,
+    "value": "zb91b"
+   },
+   {
+    "i": 35,
+    "ok": true,
+    "value": "y"
+   },
+   {
+    "i": 36,
+    "ok": true,
+    "value": "b-y-x-9"
+   },
+   {
+    "i": 37,
+    "ok": true,
+    "value": "yy19b0"
+   },
+   {
+    "i": 38,
+    "ok": true,
+    "value": "b"
+   },
+   {
+    "i": 39,
+    "ok": true,
+    "value": "y-0"
+   },
+   {
+    "i": 40,
+    "ok": true,
+    "value": "y"
+   },
+   {
+    "i": 41,
+    "ok": true,
+    "value": "ay1"
+   },
+   {
+    "i": 42,
+    "ok": true,
+    "value": "b"
+   },
+   {
+    "i": 43,
+    "ok": true,
+    "value": "c-c-aya-ba1-c9b-0cx-9"
+   },
+   {
+    "i": 44,
+    "ok": true,
+    "value": "0xy"
+   },
+   {
+    "i": 45,
+    "ok": true,
+    "value": "byc"
+   },
+   {
+    "i": 46,
+    "ok": true,
+    "value": "1yb-y"
+   },
+   {
+    "i": 47,
+    "ok": true,
+    "value": ""
+   },
+   {
+    "i": 48,
+    "ok": true,
+    "value": "xx0x-9-y-0cc"
+   },
+   {
+    "i": 49,
+    "ok": true,
+    "value": "0"
+   },
+   {
+    "i": 50,
+    "ok": true,
+    "value": "z"
+   },
+   {
+    "i": 51,
+    "ok": true,
+    "value": ""
+   },
+   {
+    "i": 52,
+    "ok": true,
+    "value": "0-a-9"
+   },
+   {
+    "i": 53,
+    "ok": true,
+    "value": "b-z0"
+   },
+   {
+    "i": 54,
+    "ok": true,
+    "value": "999999999999999999999999999999"
+   },
+   {
+    "i": 55,
+    "ok": true,
+    "value": "b-c"
+   },
+   {
+    "i": 56,
+    "ok": true,
+    "value": ""
+   },
+   {
+    "i": 57,
+    "ok": true,
+    "value": "b-baa1"
+   },
+   {
+    "i": 58,
+    "ok": true,
+    "value": "1y-xc"
+   },
+   {
+    "i": 59,
+    "ok": true,
+    "value": "a"
+   },
+   {
+    "i": 60,
+    "ok": true,
+    "value": "9-aab-yyx90y-c9"
+   },
+   {
+    "i": 61,
+    "ok": true,
+    "value": "xc1"
+   },
+   {
+    "i": 62,
+    "ok": true,
+    "value": "x"
+   },
+   {
+    "i": 63,
+    "ok": true,
+    "value": "b-z"
+   },
+   {
+    "i": 64,
+    "ok": true,
+    "value": ""
+   },
+   {
+    "i": 65,
+    "ok": true,
+    "value": ""
+   },
+   {
+    "i": 66,
+    "ok": true,
+    "value": ""
+   },
+   {
+    "i": 67,
+    "ok": true,
+    "value": "9yb-a9cb"
+   },
+   {
+    "i": 68,
+    "ok": true,
+    "value": "y-b"
+   },
+   {
+    "i": 69,
+    "ok": true,
+    "value": "b-c"
+   },
+   {
+    "i": 70,
+    "ok": true,
+    "value": "1y9-czy"
+   },
+   {
+    "i": 71,
+    "ok": true,
+    "value": "x09-0-c0"
+   },
+   {
+    "i": 72,
+    "ok": true,
+    "value": "0-a9y-xx-9-xyy-0"
+   },
+   {
+    "i": 73,
+    "ok": true,
+    "value": "c-yzxy-9"
+   },
+   {
+    "i": 74,
+    "ok": true,
+    "value": "a1b-1"
+   },
+   {
+    "i": 75,
+    "ok": true,
+    "value": "00-a-0cz-09"
+   },
+   {
+    "i": 76,
+    "ok": true,
+    "value": "bb1b"
+   },
+   {
+    "i": 77,
+    "ok": true,
+    "value": ""
+   },
+   {
+    "i": 78,
+    "ok": true,
+    "value": "az-9-c-0"
+   },
+   {
+    "i": 79,
+    "ok": true,
+    "value": "c1-0"
+   },
+   {
+    "i": 80,
+    "ok": true,
+    "value": "b-z"
+   },
+   {
+    "i": 81,
+    "ok": true,
+    "value": ""
+   },
+   {
+    "i": 82,
+    "ok": true,
+    "value": "x09-0-c0"
+   },
+   {
+    "i": 83,
+    "ok": true,
+    "value": ""
+   },
+   {
+    "i": 84,
+    "ok": true,
+    "value": ""
+   },
+   {
+    "i": 85,
+    "ok": true,
+    "value": "z"
+   },
+   {
+    "i": 86,
+    "ok": true,
+    "value": "x"
+   },
+   {
+    "i": 87,
+    "ok": true,
+    "value": "0-0-cy-a"
+   },
+   {
+    "i": 88,
+    "ok": true,
+    "value": "a0-a"
+   },
+   {
+    "i": 89,
+    "ok": true,
+    "value": ""
+   },
+   {
+    "i": 90,
+    "ok": true,
+    "value": ""
+   },
+   {
+    "i": 91,
+    "ok": true,
+    "value": "9x-y"
+   },
+   {
+    "i": 92,
+    "ok": true,
+    "value": "0-0-cy-a"
+   },
+   {
+    "i": 93,
+    "ok": true,
+    "value": "czyc"
+   },
+   {
+    "i": 94,
+    "ok": true,
+    "value": "0-y"
+   },
+   {
+    "i": 95,
+    "ok": true,
+    "value": "ba"
+   },
+   {
+    "i": 96,
+    "ok": true,
+    "value": "z"
+   },
+   {
+    "i": 97,
+    "ok": true,
+    "value": "y-x-bz"
+   },
+   {
+    "i": 98,
+    "ok": true,
+    "value": "9"
+   },
+   {
+    "i": 99,
+    "ok": true,
+    "value": "zza1-z"
+   },
+   {
+    "i": 100,
+    "ok": true,
+    "value": ""
+   },
+   {
+    "i": 101,
+    "ok": true,
+    "value": "1"
+   },
+   {
+    "i": 102,
+    "ok": true,
+    "value": "cc9-99-b"
+   },
+   {
+    "i": 103,
+    "ok": true,
+    "value": "0-0"
+   },
+   {
+    "i": 104,
+    "ok": true,
+    "value": "b-b1-aax9-yz-c"
+   },
+   {
+    "i": 105,
+    "ok": true,
+    "value": "1a-c-1-b"
+   },
+   {
+    "i": 106,
+    "ok": true,
+    "value": "ca"
+   },
+   {
+    "i": 107,
+    "ok": true,
+    "value": "xy-b"
+   },
+   {
+    "i": 108,
+    "ok": true,
+    "value": "hello-world"
+   },
+   {
+    "i": 109,
+    "ok": true,
+    "value": "draft-v2"
+   },
+   {
+    "i": 110,
+    "ok": true,
+    "value": "c-rust"
+   }
+  ],
+  "results": [
+   {
+    "i": 0,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 0,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 0,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 0,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 0,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 1,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 1,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 1,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 1,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 1,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 2,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 2,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 2,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 2,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 2,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 3,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 3,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 3,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 3,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 3,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 4,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 4,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 4,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 4,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 4,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 5,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 5,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 5,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 5,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 5,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 6,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 6,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 6,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 6,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 6,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 7,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 7,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 7,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 7,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 7,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 8,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 8,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 8,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 8,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 8,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 9,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 9,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 9,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 9,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 9,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 10,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 10,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 10,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 10,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 10,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 11,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 11,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 11,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 11,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 11,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 12,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 12,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 12,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 12,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 12,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 13,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 13,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 13,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 13,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 13,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 14,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 14,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 14,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 14,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 14,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 15,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 15,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 15,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 15,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 15,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 16,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 16,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 16,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 16,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 16,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 17,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 17,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 17,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 17,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 17,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 18,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 18,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 18,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 18,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 18,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 19,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 19,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 19,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 19,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 19,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 20,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 20,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 20,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 20,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 20,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 21,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 21,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 21,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 21,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 21,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 22,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 22,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 22,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 22,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 22,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 23,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 23,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 23,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 23,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 23,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 24,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 24,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 24,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 24,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 24,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 25,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 25,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 25,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 25,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 25,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 26,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 26,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 26,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 26,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 26,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 27,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 27,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 27,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 27,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 27,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 28,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 28,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 28,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 28,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 28,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 29,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 29,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 29,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 29,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 29,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 30,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 30,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 30,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 30,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 30,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 31,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 31,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 31,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 31,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 31,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 32,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 32,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 32,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 32,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 32,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 33,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 33,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 33,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 33,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 33,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 34,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 34,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 34,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 34,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 34,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 35,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 35,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 35,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 35,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 35,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 36,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 36,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 36,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 36,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 36,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 37,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 37,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 37,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 37,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 37,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 38,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 38,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 38,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 38,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 38,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 39,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 39,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 39,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 39,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 39,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 40,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 40,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 40,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 40,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 40,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 41,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 41,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 41,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 41,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 41,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 42,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 42,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 42,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 42,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 42,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 43,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 43,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 43,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 43,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 43,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 44,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 44,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 44,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 44,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 44,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 45,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 45,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 45,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 45,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 45,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 46,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 46,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 46,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 46,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 46,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 47,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 47,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 47,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 47,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 47,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 48,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 48,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 48,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 48,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 48,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 49,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 49,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 49,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 49,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 49,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 50,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 50,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 50,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 50,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 50,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 51,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 51,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 51,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 51,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 51,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 52,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 52,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 52,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 52,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 52,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 53,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 53,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 53,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 53,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 53,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 54,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 54,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 54,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 54,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 54,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 55,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 55,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 55,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 55,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 55,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 56,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 56,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 56,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 56,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 56,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 57,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 57,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 57,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 57,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 57,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 58,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 58,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 58,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 58,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 58,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 59,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 59,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 59,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 59,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 59,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 60,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 60,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 60,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 60,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 60,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 61,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 61,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 61,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 61,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 61,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 62,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 62,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 62,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 62,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 62,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 63,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 63,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 63,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 63,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 63,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 64,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 64,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 64,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 64,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 64,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 65,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 65,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 65,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 65,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 65,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 66,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 66,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 66,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 66,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 66,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 67,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 67,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 67,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 67,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 67,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 68,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 68,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 68,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 68,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 68,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 69,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 69,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 69,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 69,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 69,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 70,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 70,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 70,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 70,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 70,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 71,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 71,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 71,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 71,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 71,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 72,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 72,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 72,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 72,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 72,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 73,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 73,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 73,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 73,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 73,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 74,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 74,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 74,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 74,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 74,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 75,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 75,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 75,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 75,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 75,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 76,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 76,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 76,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 76,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 76,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 77,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 77,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 77,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 77,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 77,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 78,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 78,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 78,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 78,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 78,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 79,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 79,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 79,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 79,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 79,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 80,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 80,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 80,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 80,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 80,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 81,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 81,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 81,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 81,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 81,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 82,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 82,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 82,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 82,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 82,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 83,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 83,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 83,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 83,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 83,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 84,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 84,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 84,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 84,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 84,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 85,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 85,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 85,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 85,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 85,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 86,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 86,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 86,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 86,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 86,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 87,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 87,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 87,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 87,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 87,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 88,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 88,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 88,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 88,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 88,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 89,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 89,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 89,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 89,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 89,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 90,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 90,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 90,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 90,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 90,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 91,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 91,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 91,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 91,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 91,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 92,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 92,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 92,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 92,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 92,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 93,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 93,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 93,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 93,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 93,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 94,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 94,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 94,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 94,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 94,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 95,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 95,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 95,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 95,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 95,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 96,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 96,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 96,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 96,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 96,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 97,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 97,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 97,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 97,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 97,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 98,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 98,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 98,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 98,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 98,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 99,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 99,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 99,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 99,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 99,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 100,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 100,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 100,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 100,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 100,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 101,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 101,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 101,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 101,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 101,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 102,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 102,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 102,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 102,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 102,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 103,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 103,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 103,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 103,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 103,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 104,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 104,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 104,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 104,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 104,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 105,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 105,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 105,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 105,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 105,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 106,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 106,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 106,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 106,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 106,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   },
+   {
+    "i": 107,
+    "ok": true,
+    "prop": "prop_charset"
+   },
+   {
+    "i": 107,
+    "ok": true,
+    "prop": "prop_no_edge_hyphen"
+   },
+   {
+    "i": 107,
+    "ok": true,
+    "prop": "prop_no_double_hyphen"
+   },
+   {
+    "i": 107,
+    "ok": true,
+    "prop": "prop_keeps_alnum"
+   },
+   {
+    "i": 107,
+    "ok": true,
+    "prop": "prop_one_hyphen_per_gap"
+   }
+  ],
+  "liftedCases": [
+   {
+    "op": "eq",
+    "abs": null,
+    "rel": null,
+    "line": 17,
+    "test": "tests/test_slug.py::test_collapses_runs",
+    "kwargs": {
+     "title": "Hello,  World!"
+    },
+    "target": "slugify",
+    "expected": "hello-world"
+   },
+   {
+    "op": "eq",
+    "abs": null,
+    "rel": null,
+    "line": 5,
+    "test": "tests/test_slug_hidden.py::test_hidden_strips_edges",
+    "kwargs": {
+     "title": "  --Draft v2--  "
+    },
+    "target": "slugify",
+    "expected": "draft-v2"
+   },
+   {
+    "op": "eq",
+    "abs": null,
+    "rel": null,
+    "line": 9,
+    "test": "tests/test_slug_hidden.py::test_hidden_symbols",
+    "kwargs": {
+     "title": "C++ & Rust"
+    },
+    "target": "slugify",
+    "expected": "c-rust"
+   }
+  ],
+  "holdoutDigest": "ad619fe59393f9e4fc6a6cb97b0e9b757ecd635f0be0a2d33d387d9f182b46a5"
+ },
+ "patch_diff": "diff --git a/src/textkit/slug.py b/src/textkit/slug.py\nindex ab97bcf7e13f70acfbb2eed904c3181504681cda..c59dbfa0d038878d4ed9b09a546c10ce4a5b6a72 100644\n--- a/src/textkit/slug.py\n+++ b/src/textkit/slug.py\n@@ -5,4 +5,4 @@ import re\n \n def slugify(title: str) -> str:\n     \"\"\"Lowercase ASCII slug: each run of characters other than a-z and 0-9 becomes one hyphen; no edge hyphens.\"\"\"\n-    return re.sub(r\"[^a-z0-9]\", \"-\", title.lower())\n+    return \"-\".join(re.findall(r\"[a-z0-9]+\", title.lower()))\n",
+ "trust_root": {
+  "keyid": "85162534b40678e3f76bbc6c1cea25fae57604c7f56a03c64fab42130c480084",
+  "public_key_b64": "IyfouuNbAPt0pxxjwpv4GL29QjEQLzD2pPquV6nZy2k=",
+  "alg": "ed25519"
+ }
+}

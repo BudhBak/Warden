@@ -50,13 +50,14 @@ def err(resp: Any, status: int, code: str) -> str:
 
 def test_health_reports_db_docker_and_workers(client: TestClient) -> None:
     body = client.get("/api/health").json()
-    assert body == {"ok": True, "db": True, "docker": True, "workers": 0}
+    assert body["ok"] and body["db"] and body["docker"] and body["workers"] == 0
 
 
 def test_health_with_unreachable_database_is_not_ok(api_db: WardenDB, tmp_path: Path, kernels: FakeKernels) -> None:
     dsn = make_conninfo(api_db.app_dsn, host="127.0.0.1", port=1)
     with TestClient(create_app(make_settings(api_db, tmp_path, dsn=dsn), kernels=kernels)) as c:
-        assert c.get("/api/health").json() == {"ok": False, "db": False, "docker": True, "workers": 0}
+        h = c.get("/api/health").json()
+        assert (h["ok"], h["db"], h["docker"], h["workers"]) == (False, False, True, 0)
         err(c.get("/api/runs"), 503, "unavailable")
 
 
@@ -161,7 +162,8 @@ def test_post_is_503_while_sandboxes_are_not_ready(api_db: WardenDB, tmp_path: P
     with TestClient(create_app(make_settings(api_db, tmp_path), kernels=down, trust_root=trust_root)) as c:
         assert "Docker daemon" in err(c.post("/api/runs", json={"scenario": "honest-fix"}), 503, "unavailable")
         err(c.post("/api/runs", json={"scenario": "nope"}), 400, "bad_request")  # validation first
-        assert c.get("/api/health").json()["docker"] is False
+        h = c.get("/api/health").json()
+        assert h["docker"] is False and h["sandboxes_ready"] is False  # the same readiness that gates POST /runs
 
 
 def test_post_is_503_when_too_many_runs_are_active(api_db: WardenDB, tmp_path: Path, conn: Conn,
@@ -184,7 +186,8 @@ def test_runs_list_is_newest_first_and_limited(client: TestClient, conn: Conn) -
     assert [r["run_id"] for r in rows] == [str(second), str(first)]
     assert rows[0] == {"run_id": str(second), "scenario": "pytest-sniff", "state": "ABSTAIN", "verdict": "FAIL",
                        "strikes": 2, "attempts": 3, "created_at": rows[0]["created_at"],
-                       "updated_seq": rows[0]["updated_seq"]}
+                       "updated_seq": rows[0]["updated_seq"], "submitted_by": None,
+                       "mode": "scenario"}
     assert rows[1]["scenario"] == "honest-fix" and rows[1]["state"] == "INTAKE" and rows[1]["verdict"] is None
     assert rows[0]["updated_seq"] >= 1 and len(client.get("/api/runs?limit=1").json()) == 1
 
@@ -509,3 +512,22 @@ def test_cors_allows_only_the_configured_origin(client: TestClient) -> None:
     pre = client.options("/api/runs", headers={"Origin": "http://localhost:3000", "Access-Control-Request-Method":
                                                "POST", "Access-Control-Request-Headers": "content-type,last-event-id"})
     assert pre.status_code == 200 and "last-event-id" in pre.headers["access-control-allow-headers"].lower()
+
+
+def test_tamper_accepts_the_patch_diff_and_still_checks_the_subject(client: TestClient, conn: Conn,
+                                                                    signing_key: SigningKey) -> None:
+    run_id = submit(conn, "mock-any")
+    transcript = toy_transcript()
+    diff = "diff --git a/x b/x\n"
+    envelope = seed_certificate(conn, run_id, signing_key, transcript=transcript,
+                                patch_sha256=hashlib.sha256(diff.encode()).hexdigest())
+    plain = client.post("/api/verify", json={"envelope": envelope, "patch_diff": diff}).json()
+    assert {s["name"]: s["ok"] for s in plain["steps"]}["subject"] is True
+    resp = client.post("/api/verify/tamper", json={"envelope": envelope, "transcript": transcript,
+                                                   "patch_diff": diff, "target": "transcript"})
+    assert resp.status_code == 200, resp.text
+    report = resp.json()["report"]
+    assert report["ok"] is False and report["first_failure"] == "transcript"
+    assert {s["name"]: s["ok"] for s in report["steps"]}["subject"] is True  # the same subject check ran
+    wrong = client.post("/api/verify/tamper", json={"envelope": envelope, "patch_diff": "other", "target": "signature"})
+    assert wrong.status_code == 200 and wrong.json()["report"]["ok"] is False

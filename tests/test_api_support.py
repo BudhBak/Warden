@@ -51,10 +51,16 @@ READY = Readiness(docker=True, ready=True, detail="ready")
 class FakeKernels:
     """A ``KernelSource`` double: reports a fixed readiness and never builds a kernel (workers=0)."""
 
-    def __init__(self, readiness: Readiness = READY) -> None:
+    isolation = "container"
+
+    def __init__(self, readiness: Readiness = READY, *, live: tuple[bool, str] = (True, "ready")) -> None:
         self._readiness = readiness
+        self.live = live
         self.started = 0
-        self.requested: list[tuple[str, str, bool]] = []
+        self.requested: list[tuple[str, str, str]] = []
+
+    def live_available(self) -> tuple[bool, str]:
+        return self.live
 
     def start(self) -> None:
         self.started += 1
@@ -62,8 +68,8 @@ class FakeKernels:
     def readiness(self) -> Readiness:
         return self._readiness
 
-    def kernel_for(self, owner: str, task_id: str, *, scripted_llm: bool) -> Kernel:
-        self.requested.append((owner, task_id, scripted_llm))
+    def kernel_for(self, owner: str, task_id: str, *, llm: str) -> Kernel:
+        self.requested.append((owner, task_id, llm))
         return Kernel(owner=owner)
 
 
@@ -97,7 +103,7 @@ def trust_root(signing_key: SigningKey) -> TrustRoot:
 
 
 def make_settings(db: WardenDB, tmp_path: Path, **overrides: Any) -> Settings:
-    base: dict[str, Any] = {"dsn": db.app_dsn, "workers": 0, "sse_poll_s": 0.05, "sse_keepalive_s": 0.4,
+    base: dict[str, Any] = {"dsn": db.app_dsn, "workers": 0, "auth": "off", "sse_poll_s": 0.05, "sse_keepalive_s": 0.4,
                             "scorecard_path": tmp_path / "scorecard.json"}
     base.update(overrides)
     return Settings(**base)
@@ -217,17 +223,17 @@ def seed_oracle_witness(conn: Conn, run_id: UUID, n: int = 1, *, witness_event: 
 
 
 def seed_certificate(conn: Conn, run_id: UUID, key: SigningKey, *, transcript: dict[str, Any] | None = None,
-                     patch_sha256: str | None = None) -> dict[str, Any]:
+                     patch_sha256: str | None = None, witness: str = "FAILED") -> dict[str, Any]:
     """A real signed certificate (kernel.cert statement + DSSE) stored in ``certificates`` like CERTIFY does."""
     patch_sha256 = patch_sha256 or hashlib.sha256(run_id.bytes).hexdigest()  # a distinct certificate per run
     ev = stmt.CertEvidence(
-        patch_sha256=patch_sha256, base_commit="b" * 40, tree_sha256="cc" * 32, passed=False,
+        patch_sha256=patch_sha256, base_commit="b" * 40, tree_sha256="cc" * 32, passed=witness == "PASSED",
         time_verified="2026-12-02T18:00:00Z", policy_sha256="dd" * 32, versions={"pytest": "8.3.5"},
         images={"oracleImage": "sha256:" + "01" * 32, "witnessImage": "sha256:" + "02" * 32}, command=["pytest"],
         seeds={"witness": "7"}, limits={"wallSeconds": 300},
-        exact={"assembly": "PASSED", "witness": {"result": "FAILED", "functions": "1/1", "inputs": 1}},
+        exact={"assembly": "PASSED", "witness": {"result": witness, "functions": "1/1", "inputs": 1}},
         detect={"pytest": {"result": "PASSED", "nodes": "10/10"}, "ast": "WARN"},
-        checks=[{"name": "witness", "tier": "EXACT", "result": "FAILED", "evidenceDigest": {"sha256": "00"}}],
+        checks=[{"name": "witness", "tier": "EXACT", "result": witness, "evidenceDigest": {"sha256": "00"}}],
         transcript_sha256=None if transcript is None else hashlib.sha256(jcs.canonicalize(transcript)).hexdigest(),
         run_id=str(run_id), attempts={"count": 1, "worst": "FAIL", "strikes": 1, "humanOverride": False})
     envelope = dsse.sign(jcs.canonicalize(stmt.build(ev)), key)

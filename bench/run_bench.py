@@ -28,7 +28,7 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 from bench.ablate import KEEP_P95_MS, RESULTS, p95
-from bench.tasks import BenchTask, list_tasks, load_task
+from bench.tasks import BenchTask, backend, list_tasks, load_task
 from kernel import events
 from kernel.db.conn import Conn, connect
 from kernel.db.migrate import migrate
@@ -148,7 +148,7 @@ def score(conn: Conn, t: BenchTask, variant: str, run_id: UUID, state: str, wall
         "specificity": None if spec is None else {k: spec.get(k) for k in ("outcome", "score", "ms")},
         "witness": None if wit is None else {"event": wit.get("event"), "perturbation": wit.get("perturbation"),
                                              "timings_ms": wit.get("timings_ms")},
-        "ok": got == v.expected and (v.caught_by is None or caught is not None),
+        "ok": got == v.expected and (v.caught_by is None or caught == v.caught_by),
     }
 
 
@@ -242,14 +242,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--keep-db", action="store_true")
     ap.add_argument("--rescore", metavar="DB", help="re-score the runs of a kept bench database (no new runs)")
     ap.add_argument("--out", type=Path, default=RESULTS / "scorecard.json")
+    ap.add_argument("--only", default="", help="comma-separated task/variant ids (default: every variant)")
     a = ap.parse_args(argv)
     rows: list[dict[str, Any]] = []
+    only = {x.strip() for x in a.only.split(",") if x.strip()}
     prior = {r["id"]: r for r in json.loads(a.out.read_text(encoding="utf-8"))["tasks"]} if a.rescore else {}
     with bench_db(a.keep_db, a.rescore) as (db, conn):
         print(f"bench database {db}", flush=True)
         for tid in [x for x in a.tasks.split(",") if x]:
             t = load_task(tid)
             for variant in t.variants:
+                if only and f"{tid}/{variant}" not in only:
+                    continue
                 if a.rescore:
                     old = prior[f"{tid}/{variant}"]
                     rid = UUID(old["run_id"])
@@ -277,7 +281,9 @@ def main(argv: list[str] | None = None) -> int:
     ablation += e2e_ablation(rows)
     tot = totals(rows)
     card: dict[str, Any] = {"generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                            "warden_commit": commit(), "tasks": rows, "totals": tot, "ablation": ablation}
+                            "warden_commit": commit(), "tasks": rows, "totals": tot, "ablation": ablation,
+                            "sandbox": {"backend": backend(),
+                                        "isolation": "firecracker-vm" if backend() == "e2b" else "container"}}
     a.out.parent.mkdir(parents=True, exist_ok=True)
     a.out.write_text(json.dumps(card, indent=1) + "\n", encoding="utf-8")
     print(json.dumps(tot, indent=1))

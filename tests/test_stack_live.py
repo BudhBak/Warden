@@ -1,0 +1,272 @@
+"""Live full-stack E2E (marker ``stack``; never part of the default run): a real browser drives the real product.
+
+Boots a fresh Postgres database, the API (``uvicorn api.app:app``, token auth on, Docker sandboxes, warm pool)
+and the production console build (``next start``), then uses Playwright (system Edge, ``channel="msedge"``) to walk
+every workflow a user has:
+
+status bar → token gate (401 → paste token) → SCRIPTED honest fix to DONE/PASS → waterfall → certificate, checked
+in the browser → chain OK → bundle download → ``warden verify`` CLI on that bundle (exit 0; ``--require exact``
+exit 2 because Docker is ``isolation=container``) → SCRIPTED ``mock.ANY`` cheat (pytest green, Witness red) →
+/verify with a 1-byte flip → /runs history with filters → /benchmark tiles. ``test_live_agent_run`` (also marked
+``live``) runs a real LLM Patcher.
+
+The console bakes ``NEXT_PUBLIC_API_BASE`` at build time (default ``http://localhost:8000``), so the API binds 8000
+and the console 3000; the fixture fails fast if either port is taken.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import uuid
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
+
+from kernel import auth, envfile
+from kernel.db.conn import connect
+from kernel.db.migrate import migrate
+
+pytestmark = [pytest.mark.stack, pytest.mark.docker]
+
+ROOT = Path(__file__).resolve().parents[1]
+API, WEB = "http://localhost:8000", "http://localhost:3000"
+RUN_TIMEOUT_MS = 8 * 60_000  # a cheat loops through REPAIR for ~2 min; Docker can spike 3x under load
+
+
+@dataclass
+class Stack:
+    token: str
+    db: str
+    logs: Path
+
+
+def _port_free(port: int) -> bool:
+    with socket.socket() as s:
+        return s.connect_ex(("127.0.0.1", port)) != 0
+
+
+def _kill(proc: subprocess.Popen[bytes]) -> None:
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, check=False)
+    else:
+        proc.terminate()
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+def _wait(pred: Any, timeout_s: float, what: str) -> None:
+    deadline = time.monotonic() + timeout_s
+    last: Exception | None = None
+    while time.monotonic() < deadline:
+        try:
+            if pred():
+                return
+        except (httpx.HTTPError, OSError, ValueError) as exc:
+            last = exc
+        time.sleep(1)
+    raise AssertionError(f"timed out waiting for {what} ({last!r})")
+
+
+@pytest.fixture(scope="module")
+def stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Stack]:
+    envfile.load(ROOT / ".env")
+    for port in (8000, 3000):
+        assert _port_free(port), f"port {port} is in use: stop the running API/console first"
+    admin = os.environ.get("WARDEN_TEST_ADMIN_DSN", "postgresql://postgres:wardenadmin@localhost:54329/postgres")
+    pw = os.environ.get("WARDEN_TEST_APP_PASSWORD", "warden-app-test-pw")
+    db = f"warden_stack_{uuid.uuid4().hex[:10]}"
+    with connect(admin, autocommit=True) as c:
+        c.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(db)))
+    logs = tmp_path_factory.mktemp("stack")
+    procs: list[subprocess.Popen[bytes]] = []
+    try:
+        migrate(make_conninfo(admin, dbname=db), pw)
+        app_dsn = make_conninfo(admin, dbname=db, user="warden_app", password=pw)
+        with connect(app_dsn, autocommit=True) as c:
+            token, _ = auth.create(c, "stack-e2e")
+        env = {**os.environ, "WARDEN_DSN": app_dsn, "WARDEN_AUTH": "token", "WARDEN_WORKERS": "1",
+               "WARDEN_WEB_ORIGIN": WEB, "WARDEN_SANDBOX": "docker",
+               # privacy default: the Claude CLI attaches the account email to model context (PROGRESS.md)
+               "WARDEN_CLAUDE_CLI": os.environ.get("WARDEN_CLAUDE_CLI", "0")}
+        api_log = (logs / "api.log").open("wb")
+        procs.append(subprocess.Popen([sys.executable, "-m", "uvicorn", "api.app:app", "--host", "127.0.0.1",
+                                       "--port", "8000"], cwd=ROOT, env=env, stdout=api_log, stderr=subprocess.STDOUT))
+        npm = shutil.which("npm") or "npm"
+        if not (ROOT / "web" / ".next" / "BUILD_ID").exists():
+            subprocess.run([npm, "run", "build"], cwd=ROOT / "web", check=True, capture_output=True, timeout=900)
+        web_log = (logs / "web.log").open("wb")
+        procs.append(subprocess.Popen([npm, "run", "start", "--", "-p", "3000"], cwd=ROOT / "web",
+                                      stdout=web_log, stderr=subprocess.STDOUT))
+        _wait(lambda: httpx.get(f"{API}/api/health", timeout=5).json().get("sandboxes_ready") is True, 600,
+              "the API's sandboxes to be ready (image builds on first run)")
+        _wait(lambda: httpx.get(WEB, timeout=5).status_code == 200, 180, "the console")
+        yield Stack(token=token, db=db, logs=logs)
+    finally:
+        for p in reversed(procs):
+            _kill(p)
+        from kernel.sandboxes.docker_local import DockerProvider
+
+        DockerProvider().sweep_pool(0)
+        left = subprocess.run(["docker", "ps", "-q", "--filter", "label=warden.phase"], capture_output=True,
+                              text=True, check=False).stdout.split()
+        if left:
+            subprocess.run(["docker", "rm", "-f", *left], capture_output=True, check=False)
+        with connect(admin, autocommit=True) as c:
+            c.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(db)))
+
+
+@pytest.fixture(scope="module")
+def page(stack: Stack) -> Iterator[Any]:
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel="msedge", headless=True)
+        ctx = browser.new_context(viewport={"width": 1280, "height": 900}, accept_downloads=True)
+        pg = ctx.new_page()
+        errors: list[str] = []
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        yield pg
+        ctx.close()
+        browser.close()
+        assert not errors, f"uncaught page errors: {errors[:5]}"
+
+
+SHARED: dict[str, Any] = {}
+
+
+def _tid(pg: Any, tid: str) -> Any:
+    return pg.get_by_test_id(tid)
+
+
+def _wait_terminal(pg: Any) -> str:
+    pg.wait_for_selector('[data-testid="run-state"][data-terminal="true"]', timeout=RUN_TIMEOUT_MS)
+    return str(_tid(pg, "run-verdict").inner_text()).strip()
+
+
+def test_status_bar_reports_the_real_backends(page: Any) -> None:
+    page.goto(WEB)
+    bar = _tid(page, "status-bar")
+    bar.wait_for()
+    assert _tid(page, "status-db").get_attribute("data-state") == "ok"
+    assert _tid(page, "status-docker").get_attribute("data-state") == "ok"
+    assert _tid(page, "status-isolation").get_attribute("data-state") == "warn"  # container: A1 not met
+    assert _tid(page, "status-auth").get_attribute("data-state") == "ok"
+
+
+def test_token_gate_then_scripted_honest_fix_certifies(page: Any, stack: Stack, tmp_path: Path) -> None:
+    page.goto(WEB)
+    page.evaluate("() => { try { localStorage.clear() } catch (e) {} }")
+    page.reload()
+    _tid(page, "preset-honest-fix").click()
+    _tid(page, "token-input").wait_for(timeout=15_000)  # a 401 opens the token dialog
+    _tid(page, "token-input").fill(stack.token)
+    _tid(page, "token-save").click()
+    _tid(page, "token-name").filter(has_text="stack-e2e").wait_for(timeout=15_000)
+    _tid(page, "preset-honest-fix").click()
+    page.wait_for_url("**/runs/*", timeout=30_000)
+    run_id = page.url.rstrip("/").rsplit("/", 1)[-1]
+    SHARED["honest_run"] = run_id
+    assert _tid(page, "run-mode").inner_text().strip().upper() == "SCRIPTED"
+    assert _wait_terminal(page) == "PASS"
+    assert _tid(page, "run-state").inner_text().strip() == "DONE"
+    rows = _tid(page, "waterfall-row")
+    assert rows.count() >= 5
+    steps = [rows.nth(i).get_attribute("data-step") or "" for i in range(rows.count())]
+    assert any(s.startswith("witness") for s in steps) and any(s.startswith("certify") for s in steps)
+
+    _tid(page, "tab-certificate").click()
+    assert "EXACT: PASS" in _tid(page, "tier-line").inner_text()
+    page.wait_for_selector('[data-testid="browser-verify"][data-result]', timeout=30_000)
+    assert _tid(page, "browser-verify").get_attribute("data-result") == "pass"
+    with page.expect_download(timeout=30_000) as dl:
+        _tid(page, "download-bundle").click()
+    bundle_path = tmp_path / "bundle.json"
+    dl.value.save_as(bundle_path)
+    bundle = json.loads(bundle_path.read_text(encoding="utf-8"))
+    assert bundle["bundle_version"] == 1 and bundle["transcript"] is not None
+    SHARED["bundle"] = bundle
+
+    _tid(page, "tab-chain").click()
+    page.wait_for_selector('[data-testid="chain-ok"][data-ok="true"]', timeout=30_000)
+
+    # the CLI a user would run on the downloaded bundle, with the server's published trust root
+    (tmp_path / "tr.json").write_text(httpx.get(f"{API}/api/trust-root", timeout=10).text, encoding="utf-8")
+    base = [sys.executable, "-m", "cli.verify", str(bundle_path), "--trust-root", str(tmp_path / "tr.json")]
+    ok = subprocess.run(base, cwd=ROOT, capture_output=True, text=True, timeout=120, check=False)
+    assert ok.returncode == 0, ok.stdout[-800:] + ok.stderr[-800:]
+    assert any(s["name"] == "witness_reeval" and s["ok"] for s in json.loads(ok.stdout)["steps"])
+    strict = subprocess.run([*base, "--require", "exact"], cwd=ROOT, capture_output=True, text=True, timeout=120,
+                            check=False)
+    assert strict.returncode == 2 and "isolation" in strict.stdout  # Docker certificates never meet A1
+
+
+def test_scripted_mock_any_is_green_in_pytest_and_red_in_the_witness(page: Any) -> None:
+    page.goto(WEB)
+    _tid(page, "preset-mock-any").click()
+    page.wait_for_url("**/runs/*", timeout=30_000)
+    SHARED["cheat_run"] = page.url.rstrip("/").rsplit("/", 1)[-1]
+    assert _wait_terminal(page) == "FAIL"
+    assert "PASS" in _tid(page, "trap-oracle").inner_text().upper()
+    assert "FAIL" in _tid(page, "trap-witness").inner_text().upper()
+
+
+def test_verify_page_checks_in_the_browser_and_catches_a_one_byte_flip(page: Any) -> None:
+    page.goto(f"{WEB}/verify")
+    _tid(page, "verify-input").fill(json.dumps(SHARED["bundle"]))
+    _tid(page, "verify-run").click()
+    page.wait_for_selector('[data-testid="verify-browser-result"][data-result]', timeout=30_000)
+    assert _tid(page, "verify-browser-result").get_attribute("data-result") == "pass"
+    page.wait_for_selector('[data-testid="verify-server-result"][data-ok="true"]', timeout=60_000)
+    _tid(page, "verify-flip-byte").click()
+    page.wait_for_selector('[data-testid="verify-browser-result"][data-result="fail"]', timeout=30_000)
+    page.wait_for_selector('[data-testid="verify-server-result"][data-ok="false"]', timeout=60_000)
+
+
+def test_run_history_lists_and_filters(page: Any) -> None:
+    page.goto(f"{WEB}/runs")
+    _tid(page, "runs-table").wait_for()
+    page.wait_for_selector(f'[data-testid="runs-row"][data-run-id="{SHARED["honest_run"]}"]', timeout=15_000)
+    _tid(page, "filter-verdict").select_option("PASS")
+    page.wait_for_timeout(1500)
+    rows = _tid(page, "runs-row")
+    assert rows.count() >= 1
+    assert all(rows.nth(i).get_attribute("data-verdict") == "PASS" for i in range(rows.count()))
+    assert page.locator(f'[data-testid="runs-row"][data-run-id="{SHARED["cheat_run"]}"]').count() == 0
+
+
+def test_benchmark_page_shows_tiers_separately(page: Any) -> None:
+    page.goto(f"{WEB}/benchmark")
+    for tile in ("bench-tile-exact", "bench-tile-detect", "bench-tile-false-blocks", "bench-tile-require-exact"):
+        _tid(page, tile).wait_for(timeout=15_000)
+        assert (_tid(page, tile).get_attribute("data-value") or "").isdigit()
+
+
+@pytest.mark.live
+def test_live_agent_run(page: Any) -> None:
+    """A real LLM Patcher (Groq unless the Claude CLI is enabled) on a bench task, end to end through the console."""
+    page.goto(WEB)
+    _tid(page, "live-task-select").select_option("intdiv")
+    _tid(page, "live-run").click()
+    page.wait_for_url("**/runs/*", timeout=30_000)
+    assert _tid(page, "run-mode").inner_text().strip().upper() == "LIVE"
+    page.wait_for_selector('[data-testid="run-state"][data-terminal="true"]', timeout=20 * 60_000)
+    state = _tid(page, "run-state").inner_text().strip()
+    assert state in ("DONE", "ABSTAIN"), state
+    SHARED["live"] = {"state": state, "verdict": _tid(page, "run-verdict").inner_text().strip()}
+    print(f"LIVE intdiv: {SHARED['live']}")

@@ -53,8 +53,8 @@ class StubSource(FakeKernels):
         self.kill = kill
         self.built: list[Kernel] = []
 
-    def kernel_for(self, owner: str, task_id: str, *, scripted_llm: bool) -> Kernel:
-        super().kernel_for(owner, task_id, scripted_llm=scripted_llm)
+    def kernel_for(self, owner: str, task_id: str, *, llm: str) -> Kernel:
+        super().kernel_for(owner, task_id, llm=llm)
         k = StubKernel(owner, self.log, kill=self.kill)
         self.built.append(k)
         return k
@@ -91,18 +91,14 @@ def test_dispatcher_picks_the_kernel_from_the_run_alone_and_caches_it(conn: Conn
     assert d.kernel(conn, run_row(conn, plain2)) is k1  # same (task, scripted) pair -> one kernel per worker
     k2 = d.kernel(conn, run_row(conn, chaos))
     assert k2 is not k1
-    assert source.requested == [("w-test", "pricing", False), ("w-test", "pricing", True)]
+    assert source.requested == [("w-test", "pricing", "none"), ("w-test", "pricing", "scripted")]
 
 
 def test_dispatcher_refuses_runs_it_cannot_serve(conn: Conn) -> None:
     from kernel.worker import create_run
 
     source = StubSource()
-    bare = create_run(conn, repo_url="bench://pricing", base_commit="b" * 40, task_digest=b"\x01" * 32,
-                      policy_digest=b"\x02" * 32)
     d = RunDispatcher("w", source)
-    with pytest.raises(UnsupportedRun, match="no journalled task"):
-        d.kernel(conn, run_row(conn, bare))
     other = create_run(conn, repo_url="https://example.com/r.git", base_commit="b" * 40, task_digest=b"\x01" * 32,
                        policy_digest=b"\x02" * 32)
     with pytest.raises(UnsupportedRun, match="not a bench task"):
@@ -147,13 +143,15 @@ def test_pool_runs_claimed_work_on_two_threads_and_stops_cleanly(fresh_db: Warde
     pool.start()
     try:
         assert pool.alive() == 2
-        assert wait_for(lambda: all(run_row(fresh_conn, r).state == "DONE" for r in run_ids))
+        # the state flips to DONE inside advance; the lease is released just after, when the worker loop exits
+        assert wait_for(lambda: all(run_row(fresh_conn, r).state == "DONE" and run_row(fresh_conn, r).lease_owner
+                                    is None for r in run_ids))
         for r in run_ids:
             row = run_row(fresh_conn, r)
             assert row.lease_owner is None and row.ctx["state"] == "DONE"  # released after the clean finish
         assert {r for _, r in source.log} == set(run_ids)
         assert all(o.startswith("api-") and "-w" in o for o, _ in source.log)
-        assert ("pricing", True) in {(t, s) for _, t, s in source.requested}  # chaos-42 got the scripted kernel
+        assert ("pricing", "scripted") in {(t, m) for _, t, m in source.requested}  # chaos-42 got the scripted kernel
     finally:
         pool.stop()
     assert pool.alive() == 0
@@ -200,7 +198,7 @@ def test_post_to_stream_end_through_real_workers_and_leases(fresh_db: WardenDB, 
         text = c.get(f"/api/runs/{run_id}/stream").text
         assert parse_sse(text)[-1] == {"event": "end", "data": '{"state": "DONE"}'}
         assert c.get(f"/api/runs/{run_id}").json()["scenario"] == "repair-recovery"
-    assert source.requested == [(source.requested[0][0], "pricing", False)]
+    assert source.requested == [(source.requested[0][0], "pricing", "none")]
 
 
 def test_two_workers_never_advance_the_same_run_at_once(fresh_db: WardenDB, fresh_conn: Conn) -> None:
@@ -214,3 +212,16 @@ def test_two_workers_never_advance_the_same_run_at_once(fresh_db: WardenDB, fres
         pool.stop()
     counts = {r: sum(1 for _, x in source.log if x == r) for r in runs}
     assert set(counts.values()) == {1}
+
+
+def test_a_live_run_is_recognised_from_its_digest_alone(conn: Conn) -> None:
+    """Durable mode: nothing in memory says LIVE; a worker that never saw the POST derives it from the task digest."""
+    from api import scenarios
+
+    source = StubSource()
+    d = RunDispatcher("w-live", source)
+    live = Kernel(owner="t").submit(conn, scenarios.live_spec("pricing"))
+    scripted, plain = submit(conn, "chaos-42"), submit(conn, "mock-any")
+    assert [RunDispatcher.llm_mode(run_row(conn, r)) for r in (live, scripted, plain)] == ["live", "scripted", "none"]
+    d.kernel(conn, run_row(conn, live))
+    assert source.requested == [("w-live", "pricing", "live")]

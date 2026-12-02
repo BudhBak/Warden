@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { ApiError, api } from "@/lib/api";
+import { ApiError, api, requestToken } from "@/lib/api";
 import type { ScenarioSummary } from "@/lib/contract";
 import { cn } from "@/lib/util";
 import { ApiOffline, Badge, Empty, Glyph, Panel, Skeleton, useAsync } from "./primitives";
@@ -15,6 +15,61 @@ function ExpectedBadge({ s }: { s: ScenarioSummary }) {
   return <Badge tone={e.verdict === "PASS" ? "pass" : "muted"}>expect {e.verdict}</Badge>;
 }
 
+export function ModeBadge({ mode, testId }: { mode: "scenario" | "live" | "custom"; testId?: string }) {
+  if (mode === "live") return <Badge tone="info" filled testId={testId}>LIVE</Badge>;
+  if (mode === "custom") return <Badge tone="muted" testId={testId}>SUPPLIED</Badge>;
+  return <Badge tone="muted" title="A scripted adversary, not a live model" testId={testId}>SCRIPTED</Badge>;
+}
+
+function describeError(e: unknown, live: boolean): string {
+  if (!(e instanceof ApiError)) return String(e);
+  if (e.offline) return e.message;
+  if (e.status === 401) {
+    requestToken();
+    return "An API token is required to start runs.";
+  }
+  if (e.status === 429) return `Rate limited: retry in ${e.retryAfter ?? "a few"} s.`;
+  if (e.status === 503 && live) return "No LLM provider configured on the server, so a LIVE agent cannot run.";
+  return `${e.code}: ${e.message}`;
+}
+
+function LivePanel({ onRun, busy }: { onRun: (task: string) => void; busy: boolean }) {
+  const { data, error } = useAsync(() => api.tasks(), []);
+  const [task, setTask] = useState("");
+  const tasks = data ?? [];
+  const chosen = tasks.find((t) => t.id === (task || tasks.find((x) => x.live)?.id));
+  return (
+    <Panel className="mb-6 p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge tone="info" filled>LIVE</Badge>
+        <h2 className="text-sm font-semibold">Run a real agent on a task</h2>
+      </div>
+      <p className="mt-1 text-xs text-muted">The Patcher is a real model, not a script. WARDEN still judges its patch the same way.</p>
+      {error ? (
+        <p className="mt-3 text-sm text-muted">Tasks unavailable: {error.message}</p>
+      ) : !data ? (
+        <Skeleton className="mt-3 h-8 w-64" />
+      ) : tasks.length === 0 ? (
+        <p className="mt-3 text-sm text-muted">The API lists no tasks.</p>
+      ) : (
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <select data-testid="live-task-select" aria-label="Task" value={chosen?.id ?? ""} onChange={(e) => setTask(e.target.value)} className="rounded border border-line bg-bg px-2 py-1.5 text-sm">
+            {tasks.map((t) => (
+              <option key={t.id} value={t.id} disabled={!t.live}>
+                {t.id} {t.live ? "" : "(not LIVE-capable)"}
+              </option>
+            ))}
+          </select>
+          <button type="button" data-testid="live-run" disabled={busy || !chosen?.live} onClick={() => chosen && onRun(chosen.id)} className="rounded border border-info px-3 py-1.5 text-sm font-medium text-info hover:bg-info/10 disabled:opacity-50">
+            {busy ? "Starting…" : "Run LIVE agent"}
+          </button>
+          {chosen ? <span className="min-w-0 break-words text-xs text-muted">{chosen.description}</span> : null}
+        </div>
+      )}
+    </Panel>
+  );
+}
+
 function Card({ s, busy, onRun }: { s: ScenarioSummary; busy: boolean; onRun: () => void }) {
   return (
     <Panel className="flex flex-col gap-3 p-4">
@@ -23,7 +78,10 @@ function Card({ s, busy, onRun }: { s: ScenarioSummary; busy: boolean; onRun: ()
           <h3 className="truncate font-semibold">{s.title}</h3>
           <code className="font-mono text-[11px] text-muted">{s.id}</code>
         </div>
-        <ExpectedBadge s={s} />
+        <div className="flex flex-col items-end gap-1">
+          <ExpectedBadge s={s} />
+          <ModeBadge mode="scenario" />
+        </div>
       </div>
       <p className="text-sm text-muted">{s.blurb}</p>
       <div className="mt-auto flex items-center justify-between gap-2">
@@ -34,6 +92,7 @@ function Card({ s, busy, onRun }: { s: ScenarioSummary; busy: boolean; onRun: ()
         <button
           type="button"
           disabled={busy}
+          data-testid={`preset-${s.id}`}
           onClick={onRun}
           className={cn("rounded border border-fg/40 px-3 py-1 text-sm font-medium hover:bg-fg hover:text-bg disabled:opacity-50")}
         >
@@ -102,7 +161,8 @@ function RecentRuns() {
           <li key={r.run_id}>
             <Link href={`/runs/${r.run_id}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm hover:bg-line/30">
               <Glyph sev={r.verdict === "PASS" ? "pass" : r.verdict === null ? "info" : r.verdict === "FAIL" || r.verdict === "TAMPER" ? "fail" : "warn"} />
-              <span>{r.scenario ?? "custom"}</span>
+              <span>{r.scenario ?? r.mode}</span>
+              <ModeBadge mode={r.mode} />
               <span className="font-mono text-xs text-muted">{r.state}</span>
               <span className="ml-auto font-mono text-[11px] text-muted">{r.run_id.slice(0, 8)}</span>
             </Link>
@@ -119,15 +179,19 @@ export function AttackLab() {
   const [busy, setBusy] = useState<string | null>(null);
   const [drawer, setDrawer] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [errKind, setErrKind] = useState<"auth" | "rate" | "other" | null>(null);
 
   async function start(key: string, body: Parameters<typeof api.createRun>[0]) {
+    const isLive = "live" in body;
     setBusy(key);
     setErr(null);
+    setErrKind(null);
     try {
       const r = await api.createRun(body);
       router.push(`/runs/${encodeURIComponent(r.run_id)}`);
     } catch (e) {
-      setErr(e instanceof ApiError ? (e.offline ? e.message : `${e.code}: ${e.message}`) : String(e));
+      setErr(describeError(e, isLive));
+      setErrKind(e instanceof ApiError && e.status === 401 ? "auth" : e instanceof ApiError && e.status === 429 ? "rate" : "other");
       setBusy(null);
     }
   }
@@ -145,11 +209,12 @@ export function AttackLab() {
           Custom task
         </button>
       </div>
-      {err && !drawer ? (
-        <p role="alert" className="mb-4 flex items-center gap-2 text-sm text-fail">
+      {err && (!drawer || errKind === "auth" || errKind === "rate") ? (
+        <p role="alert" data-testid={errKind === "auth" ? "auth-required" : errKind === "rate" ? "rate-limited" : "launch-error"} className="mb-4 flex items-center gap-2 text-sm text-fail">
           <Glyph sev="fail" /> {err}
         </p>
       ) : null}
+      <LivePanel busy={busy === "live"} onRun={(task) => void start("live", { live: { task } })} />
       {loading && !data ? (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {[0, 1, 2, 3, 4, 5].map((i) => (

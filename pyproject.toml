@@ -14,7 +14,7 @@ dependencies = [
 ]
 
 [project.scripts]
-warden = "cli.verify:entry"
+warden = "cli.main:entry"
 
 [dependency-groups]
 dev = [
@@ -22,6 +22,7 @@ dev = [
     "hypothesis==6.131.9",
     "ruff==0.11.8",
     "mypy==1.15.0",
+    "playwright==1.52.0",
 ]
 
 [build-system]
@@ -56,5 +57,6 @@ markers = [
     "e2b: live E2B sandboxes (E2B_API_KEY, network, credits); run explicitly with -m e2b",
     "docker: requires a local docker daemon",
     "live: calls real LLM providers (claude CLI subscription / GROQ_API_KEY); run explicitly with -m live",
+    "stack: boots Postgres + API + console and drives them in a real browser; run explicitly with -m stack",
 ]
-addopts = "-m 'not live and not e2b'"
+addopts = "-m 'not live and not e2b and not stack'"

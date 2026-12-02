@@ -4,7 +4,11 @@ import type {
   CreateRun,
   CreateRunResp,
   EventOut,
+  Bundle,
   Health,
+  MeResp,
+  StepOut,
+  TaskInfo,
   PatchOut,
   RunDetail,
   RunSummary,
@@ -20,18 +24,49 @@ import type {
 
 export const API_BASE = (process.env.NEXT_PUBLIC_API_BASE ?? "http://localhost:8000").replace(/\/+$/, "");
 
+const TOKEN_KEY = "warden.token";
+export const AUTH_EVENT = "warden:auth";
+
+export function getToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+export function setToken(t: string | null): void {
+  try {
+    if (t) localStorage.setItem(TOKEN_KEY, t);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* storage blocked: the token only lives for this call */
+  }
+  window.dispatchEvent(new CustomEvent(AUTH_EVENT, { detail: { type: "changed" } }));
+}
+export function requestToken(): void {
+  window.dispatchEvent(new CustomEvent(AUTH_EVENT, { detail: { type: "open" } }));
+}
+
+export function verifyCommand(runId: string): string {
+  return `curl -s ${API_BASE}/api/trust-root > tr.json && curl -sOJ ${API_BASE}/api/runs/${encodeURIComponent(runId)}/bundle && warden verify --require exact --trust-root tr.json warden-${runId.slice(0, 8)}.bundle.json`;
+}
+
 export class ApiError extends Error {
   constructor(
     public readonly kind: "offline" | "http",
     public readonly status: number,
     public readonly code: string,
     message: string,
+    public readonly retryAfter: number | null = null,
   ) {
     super(message);
     this.name = "ApiError";
   }
   get offline(): boolean {
     return this.kind === "offline";
+  }
+  get unauthorized(): boolean {
+    return this.status === 401;
   }
   get notFound(): boolean {
     return this.status === 404;
@@ -62,19 +97,34 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       /* non-JSON error body */
     }
-    throw new ApiError("http", res.status, code, message);
+    const ra = Number(res.headers.get("Retry-After"));
+    throw new ApiError("http", res.status, code, message, Number.isFinite(ra) && ra > 0 ? ra : null);
   }
   return (await res.json()) as T;
 }
 
-const post = <T>(path: string, body: unknown) => request<T>(path, { method: "POST", body: JSON.stringify(body) });
+const post = <T>(path: string, body: unknown, headers?: Record<string, string>) =>
+  request<T>(path, { method: "POST", body: JSON.stringify(body), headers });
+const bearer = (): Record<string, string> => {
+  const t = getToken();
+  return t ? { Authorization: `Bearer ${t}` } : {};
+};
 const q = encodeURIComponent;
 
 export const api = {
   health: () => request<Health>("/api/health"),
   scenarios: () => request<ScenarioSummary[]>("/api/scenarios"),
-  createRun: (body: CreateRun) => post<CreateRunResp>("/api/runs", body),
-  runs: (limit = 50) => request<RunSummary[]>(`/api/runs?limit=${limit}`),
+  createRun: (body: CreateRun) => post<CreateRunResp>("/api/runs", body, bearer()),
+  me: () => request<MeResp>("/api/me", { headers: bearer() }),
+  tasks: () => request<TaskInfo[]>("/api/tasks"),
+  steps: (id: string) => request<StepOut[]>(`/api/runs/${q(id)}/steps`),
+  bundle: (id: string) => request<Bundle>(`/api/runs/${q(id)}/bundle`),
+  bundleUrl: (id: string) => `${API_BASE}/api/runs/${q(id)}/bundle`,
+  runs: (limit = 50, f: { state?: string; verdict?: string; mode?: string } = {}) => {
+    const p = new URLSearchParams({ limit: String(limit) });
+    for (const [k, v] of Object.entries(f)) if (v) p.set(k, v);
+    return request<RunSummary[]>(`/api/runs?${p.toString()}`);
+  },
   run: (id: string) => request<RunDetail>(`/api/runs/${q(id)}`),
   events: (id: string, after = 0, limit = 1000) =>
     request<EventOut[]>(`/api/runs/${q(id)}/events?after=${after}&limit=${limit}`),

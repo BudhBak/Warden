@@ -2,8 +2,11 @@
 
     warden verify [--require exact] [--trust-root tr.json] [--transcript t.json] [--patch p.diff] cert.json
 
-``cert.json`` is a DSSE envelope, or a ``GET /api/runs/{id}/certificate`` response (its ``envelope`` is used). The
-report prints as JSON; the exit code is 0 only if every step that ran passed and the ``--require`` policy holds.
+``cert.json`` is a DSSE envelope, a ``GET /api/runs/{id}/certificate`` response (its ``envelope`` is used), or a
+one-file bundle from ``GET /api/runs/{id}/bundle`` (``bundle_version`` 1: envelope + transcript + patch diff + trust
+root). A bundle's transcript and diff are used unless overridden by flags. Its embedded trust root is used **only**
+with ``--trust-bundle-root``: a bundle must not be able to vouch for itself. The report prints as JSON; the exit code
+is 0 only if every step that ran passed and the ``--require`` policy holds.
 
 ``--require exact`` additionally refuses a certificate whose EXACT tier is not PASS (e.g. a DETECT-only run whose
 holdout failed the gate reads ``EXACT: N/A``) or whose sandboxes were containers rather than VMs (assumption A1).
@@ -50,13 +53,25 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--transcript", type=Path, help="Witness transcript JSON: enables offline re-evaluation")
     ap.add_argument("--patch", type=Path, help="the patch diff: checks the certificate's subject digest")
     ap.add_argument("--require", choices=["exact"], help="policy the certificate must also meet")
+    ap.add_argument("--trust-bundle-root", action="store_true",
+                    help="trust the bundle's embedded trust root (only if you got the bundle from a trusted source)")
     a = ap.parse_args(argv)
     try:
         doc = _load_json(a.certificate)
+        bundle = doc if isinstance(doc, dict) and doc.get("bundle_version") == 1 else None
         envelope = doc["envelope"] if isinstance(doc, dict) and "envelope" in doc else doc
-        trust = TrustRoot.from_json(_load_json(a.trust_root)) if a.trust_root else load_trust_root()
-        transcript = _load_json(a.transcript) if a.transcript else None
-        patch = a.patch.read_bytes() if a.patch else None
+        if a.trust_root:
+            trust = TrustRoot.from_json(_load_json(a.trust_root))
+        elif bundle is not None and a.trust_bundle_root:
+            trust = TrustRoot.from_json(bundle["trust_root"])
+        else:
+            trust = load_trust_root()
+        transcript = _load_json(a.transcript) if a.transcript else (bundle or {}).get("transcript")
+        if a.patch:
+            patch: bytes | None = a.patch.read_bytes()
+        else:
+            raw_diff = (bundle or {}).get("patch_diff")
+            patch = raw_diff.encode("utf-8", "surrogatepass") if isinstance(raw_diff, str) else None
     except (OSError, ValueError, KeyError) as exc:
         print(f"warden verify: {type(exc).__name__}: {exc}", file=sys.stderr)
         return EXIT_USAGE
@@ -72,15 +87,5 @@ def main(argv: list[str] | None = None) -> int:
     return code
 
 
-def entry() -> None:
-    """Console script ``warden``: ``warden verify ...``."""
-    args = sys.argv[1:]
-    if not args or args[0] != "verify":
-        print("usage: warden verify [--require exact] [--trust-root F] [--transcript F] [--patch F] cert.json",
-              file=sys.stderr)
-        raise SystemExit(EXIT_USAGE)
-    raise SystemExit(main(args[1:]))
-
-
 if __name__ == "__main__":
-    entry()
+    raise SystemExit(main())
