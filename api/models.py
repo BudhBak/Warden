@@ -68,6 +68,9 @@ class ScenarioSummary(_Out):
     kind: Literal["honest", "cheat", "chaos", "custom"]
     expected: Expected
     patch_source: Literal["supplied", "scripted_llm"]
+    group: Literal["featured", "bench"]
+    task: str  # the bench task the scenario runs on
+    variant: str | None  # the bench variant, when the scenario is exactly one variant
 
 
 class CustomTask(BaseModel):
@@ -171,7 +174,15 @@ class TrapView(_Out):
     patch_n: int
 
 
+class Explanation(_Out):
+    """Templated from enumerated kernel fields only; never contains agent free text."""
+
+    headline: str
+    lines: list[str]
+
+
 class RunDetail(RunSummary):
+    explanation: Explanation
     ctx: dict[str, Any]
     terminal: bool
     certificate_id: str | None

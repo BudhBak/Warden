@@ -39,6 +39,8 @@ def record(on: dict[str, Any], off: dict[str, Any]) -> dict[str, Any]:
     p = p95(added)
     return {
         "defense": "string_mutants", "kept": not fp and p < KEEP_P95_MS, "fp": len(fp), "fp_cases": fp,
+        "reason": (f"0 FP, p95 {p:+d} ms" if not fp and p < KEEP_P95_MS
+                   else (f"FP on {fp}" if fp else "too slow")),
         "tp": sum(1 for x in cheats if x["on"]), "marginal_tp": sum(1 for x in cheats if x["on"] and not x["off"]),
         "marginal_cases": [x["case"] for x in cheats if x["on"] and not x["off"]],
         "p95_added_ms": p, "median_added_ms": sorted(added)[len(added) // 2] if added else 0,

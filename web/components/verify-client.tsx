@@ -139,8 +139,9 @@ export function VerifyClient() {
   const [report, setReport] = useState<VerifyReport | null>(null);
   const [tamper, setTamper] = useState<TamperResp | null>(null);
   const [target, setTarget] = useState<TamperTarget>("payload");
-  const [busy, setBusy] = useState<"verify" | "tamper" | null>(null);
+  const [busy, setBusy] = useState<"verify" | "tamper" | "latest" | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [noLatest, setNoLatest] = useState(false);
 
   useEffect(() => {
     if (!run) return;
@@ -191,6 +192,31 @@ export function VerifyClient() {
     };
   }
 
+  async function tryLatest() {
+    setBusy("latest");
+    setErr(null);
+    setNoLatest(false);
+    try {
+      const runs = await api.runs(1, { verdict: "PASS" });
+      const r = runs[0];
+      if (!r) {
+        setNoLatest(true);
+        return;
+      }
+      const b = await api.bundle(r.run_id);
+      setCert(JSON.stringify(b.envelope, null, 2));
+      setTr(b.transcript ? JSON.stringify(b.transcript, null, 2) : "");
+      setDiff(b.patch_diff ?? "");
+      setReport(null);
+      setTamper(null);
+      setFlipped(null);
+    } catch (e) {
+      setErr(e instanceof ApiError ? (e.offline ? e.message : `${e.code}: ${e.message}`) : String(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function doVerify() {
     setBusy("verify");
     setErr(null);
@@ -229,6 +255,9 @@ export function VerifyClient() {
         <DropArea label="transcript.json (optional)" value={tr} onChange={setTr} hint="Optional: enables the transcript and witness_reeval steps" />
       </div>
       <div className="flex flex-wrap items-center gap-3">
+        <button type="button" data-testid="verify-try-latest" onClick={() => void tryLatest()} disabled={busy !== null} className="rounded border border-exact px-3 py-1.5 text-sm font-medium text-exact hover:bg-exact/10 disabled:opacity-50">
+          {busy === "latest" ? "Loading…" : "Try the latest certified run"}
+        </button>
         <button type="button" data-testid="verify-run" onClick={() => void doVerify()} disabled={!certOk || !trOk || busy !== null} className="rounded border border-fg/40 px-3 py-1.5 text-sm font-medium hover:bg-fg hover:text-bg disabled:opacity-50">
           {busy === "verify" ? "Verifying…" : "Verify"}
         </button>
@@ -243,6 +272,11 @@ export function VerifyClient() {
           </button>
         </span>
       </div>
+      {noLatest ? (
+        <p className="text-sm text-muted" data-testid="verify-try-latest-empty">
+          No certified run exists yet. Start an honest-fix run in the Attack Lab first.
+        </p>
+      ) : null}
       {err ? (
         <p role="alert" className="flex items-center gap-2 text-sm text-fail">
           <Glyph sev="fail" /> {err}

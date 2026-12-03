@@ -190,8 +190,12 @@ def test_token_gate_then_scripted_honest_fix_certifies(page: Any, stack: Stack, 
     steps = [rows.nth(i).get_attribute("data-step") or "" for i in range(rows.count())]
     assert any(s.startswith("witness") for s in steps) and any(s.startswith("certify") for s in steps)
 
+    assert _tid(page, "why-headline").inner_text().startswith("Certified")
     _tid(page, "tab-certificate").click()
     assert "EXACT: PASS" in _tid(page, "tier-line").inner_text()
+    _tid(page, "proves-panel").wait_for(timeout=15_000)
+    assert _tid(page, "not-proves-list").inner_text().strip()
+    assert "A1" in _tid(page, "isolation-caveat").inner_text()  # Docker: VM isolation not met, said out loud
     page.wait_for_selector('[data-testid="browser-verify"][data-result]', timeout=30_000)
     assert _tid(page, "browser-verify").get_attribute("data-result") == "pass"
     with page.expect_download(timeout=30_000) as dl:
@@ -224,6 +228,43 @@ def test_scripted_mock_any_is_green_in_pytest_and_red_in_the_witness(page: Any) 
     assert _wait_terminal(page) == "FAIL"
     assert "PASS" in _tid(page, "trap-oracle").inner_text().upper()
     assert "FAIL" in _tid(page, "trap-witness").inner_text().upper()
+    assert "Witness" in _tid(page, "why-headline").inner_text()
+    assert "NON_JSON_OUTPUT" in _tid(page, "why-lines").inner_text()
+    _tid(page, "no-certificate").wait_for(timeout=10_000)
+    # the transcript must never call a row "ok" when the Witness stopped at a harness-level failure (M6 F3)
+    _tid(page, "tab-witness").click()
+    _tid(page, "transcript-hard-fail").wait_for(timeout=15_000)
+    assert page.locator('[data-testid="transcript-row"][data-status="ok"]').count() == 0
+    assert page.locator('[data-testid="transcript-row"][data-status="fail"]').count() >= 1
+
+
+def test_token_link_signs_the_browser_in_and_leaves_the_address_bar(page: Any, stack: Stack) -> None:
+    stored = "() => { try { return localStorage.getItem('warden.token') } catch (e) { return null } }"
+    clear = "() => { try { localStorage.clear() } catch (e) {} }"
+    # 1. opening the link in a fresh tab (full page load)
+    page.goto(WEB)
+    page.evaluate(clear)
+    page.goto("about:blank")
+    page.goto(f"{WEB}/#token={stack.token}")
+    _tid(page, "token-name").filter(has_text="stack-e2e").wait_for(timeout=15_000)
+    assert page.evaluate(stored) == stack.token
+    assert "#" not in page.url and stack.token not in page.url
+    # 2. pasting the link into a tab that already shows the console (hash-only navigation, no remount)
+    page.evaluate(clear)
+    page.goto(f"{WEB}/#token={stack.token}")
+    page.wait_for_function(f"() => {{ try {{ return localStorage.getItem('warden.token') === '{stack.token}' }} "
+                           "catch (e) { return false } }", timeout=15_000)
+    assert "#" not in page.url
+
+
+def test_any_benchmark_patch_runs_from_the_attack_lab(page: Any) -> None:
+    page.goto(WEB)
+    group = _tid(page, "bench-group-semver")
+    group.locator("summary").click()
+    _tid(page, "bench-run-bench:semver/sys_modules_sniff").click()
+    page.wait_for_url("**/runs/*", timeout=30_000)
+    assert _wait_terminal(page) == "FAIL"
+    assert _tid(page, "why-headline").inner_text() == "Caught by the Witness"
 
 
 def test_verify_page_checks_in_the_browser_and_catches_a_one_byte_flip(page: Any) -> None:
@@ -236,6 +277,23 @@ def test_verify_page_checks_in_the_browser_and_catches_a_one_byte_flip(page: Any
     _tid(page, "verify-flip-byte").click()
     page.wait_for_selector('[data-testid="verify-browser-result"][data-result="fail"]', timeout=30_000)
     page.wait_for_selector('[data-testid="verify-server-result"][data-ok="false"]', timeout=60_000)
+
+
+def test_verify_page_tries_the_latest_certified_run(page: Any) -> None:
+    page.goto(f"{WEB}/verify")
+    _tid(page, "verify-try-latest").click()
+    page.wait_for_selector('[data-testid="verify-browser-result"][data-result]', timeout=30_000)
+    assert _tid(page, "verify-browser-result").get_attribute("data-result") == "pass"
+
+
+def test_warden_doctor_sees_the_running_stack() -> None:
+    code = "import sys; sys.argv = ['warden', 'doctor', '--json']; from cli.main import entry; entry()"
+    r = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=180,
+                       check=False)
+    assert r.returncode == 0, r.stdout[-800:] + r.stderr[-800:]
+    checks = {c["name"]: c for c in json.loads(r.stdout)["checks"]}
+    assert checks["docker"]["level"] == "ok" and checks["postgres"]["level"] == "ok"
+    assert checks["port 8000"]["detail"] == "in use"  # the stack under test
 
 
 def test_run_history_lists_and_filters(page: Any) -> None:

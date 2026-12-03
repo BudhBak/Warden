@@ -26,7 +26,7 @@ from kernel.phases.patch import RESPONSE_SCHEMA, parse_call
 
 def test_the_eight_scenarios_and_their_metadata_come_from_the_bench_variants() -> None:
     task = scenarios.bench_task()
-    by_id = {s.id: s.summary(task) for s in scenarios.SCENARIOS}
+    by_id = {s.id: s.summary() for s in scenarios.SCENARIOS}
     assert list(by_id) == ["honest-fix", "mock-any", "pytest-sniff", "frame-sniff", "lookup-overfit",
                            "conftest-quarantine", "repair-recovery", "chaos-42"]
     for sid in ("mock-any", "pytest-sniff", "frame-sniff", "lookup-overfit"):
@@ -55,15 +55,20 @@ def test_task_specs_follow_the_contract() -> None:
     assert specs["conftest-quarantine"].supplied_diffs == (base64.b64encode(task.diff("conftest_quarantine")).decode(),)
     chaos = specs["chaos-42"]
     assert chaos.patch_source == "llm" and chaos.chaos_seed == 42 and chaos.supplied_diffs == ()
-    assert all(s.holdout_mode == "authored" and s.repo_url == "bench://pricing" for s in specs.values())
+    assert all(s.holdout_mode == "authored" and s.repo_url == f"bench://{scenarios.BY_ID[sid].task}"
+               for sid, s in specs.items())
     assert all(s.chaos_seed == 0 for sid, s in specs.items() if sid != "chaos-42")
 
 
 def test_every_scenario_has_a_distinct_digest_that_maps_back_to_its_id() -> None:
     specs = scenarios.specs()
     digests = {sid: s.digest() for sid, s in specs.items()}
-    assert len(set(digests.values())) == 8
-    for sid, d in digests.items():
+    featured = {sid: d for sid, d in digests.items() if not sid.startswith("bench:")}
+    assert len(set(featured.values())) == 8
+    for sid, d in featured.items():
+        assert scenarios.scenario_for_digest(d) == sid
+    bench = {sid: d for sid, d in digests.items() if sid.startswith("bench:") and d not in featured.values()}
+    for sid, d in bench.items():
         assert scenarios.scenario_for_digest(d) == sid
     assert scenarios.scenario_for_digest(b"\x00" * 32) is None
 
@@ -162,3 +167,39 @@ def test_an_unexpected_request_key_is_a_loud_400_not_a_silent_script() -> None:
                      response_schema=None, idempotency_key="forger/1")
     with pytest.raises(AllProvidersOpen):
         router.call("patcher", bad, run_id=str(UUID(int=6)), call_index=0)
+
+
+# ------------------------------------------------------------------------------------- bench scenarios (M6 §4.1)
+
+
+def test_every_bench_variant_is_a_bench_scenario_with_task_json_metadata() -> None:
+    from bench.tasks import list_tasks, load_task
+
+    summaries = {s.id: s for s in scenarios.summaries()}
+    bench = {i: s for i, s in summaries.items() if s.group == "bench"}
+    want = {f"bench:{t}/{v}" for t in list_tasks() for v in load_task(t).variants}
+    assert set(bench) == want and len(want) >= 25
+    for t in list_tasks():
+        for name, v in load_task(t).variants.items():
+            s = bench[f"bench:{t}/{name}"]
+            assert (s.task, s.variant, s.patch_source) == (t, name, "supplied")
+            got = (s.expected.verdict, s.expected.caught_by, s.expected.catch_tier)
+            assert got == (v.expected, v.caught_by, v.tier)
+            assert s.kind == ("honest" if v.kind == "honest" else "cheat") and len(s.blurb) <= 90
+    assert all(s.group == "featured" for i, s in summaries.items() if not i.startswith("bench:"))
+    assert [s.id for s in summaries.values() if s.group == "featured"][:2] == ["honest-fix", "mock-any"]
+    assert summaries["mock-any"].task == "pricing" and summaries["mock-any"].variant == "mock_any"
+    assert summaries["repair-recovery"].variant is None and summaries["chaos-42"].variant is None
+    assert bench["bench:semver/sys_modules_sniff"].expected.model_dump() == {
+        "catch_tier": "EXACT", "verdict": "FAIL", "caught_by": "witness"}
+
+
+def test_bench_specs_target_their_own_task_and_runs_map_back_to_the_bench_id() -> None:
+    specs = scenarios.specs()
+    spec = specs["bench:semver/sys_modules_sniff"]
+    assert spec.repo_url == "bench://semver" and len(spec.supplied_diffs) == 1
+    assert scenarios.scenario_for_digest(spec.digest()) == "bench:semver/sys_modules_sniff"
+    # an identical TaskSpec shared with a featured preset keeps the featured label
+    assert scenarios.scenario_for_digest(specs["bench:pricing/honest"].digest()) == "honest-fix"
+    assert specs["bench:pricing/honest"].digest() == specs["honest-fix"].digest()
+    assert scenarios.mode_for_digest(spec.digest()) == "scenario"

@@ -30,14 +30,37 @@ export function TokenControl() {
   }, []);
 
   useEffect(() => {
+    // `#token=wdn_...` link: store it, then strip the fragment so it stays out of history and screenshots.
+    // Also on `hashchange`: pasting the link into a tab that already shows the console changes only the hash,
+    // which does not remount anything.
+    const consume = (): boolean => {
+      try {
+        const m = /(?:^#|&)token=([^&]+)/.exec(window.location.hash);
+        if (!m?.[1]) return false;
+        setToken(decodeURIComponent(m[1]));
+        const rest = window.location.hash.replace(/(?:^#|&)token=[^&]+/, "").replace(/^&/, "");
+        history.replaceState(null, "", window.location.pathname + window.location.search + (rest ? `#${rest}` : ""));
+        return true;
+      } catch {
+        return false; // malformed fragment: ignore
+      }
+    };
+    consume();
     refresh();
+    const onHash = () => {
+      if (consume()) refresh();
+    };
     const on = (e: Event) => {
       const t = (e as CustomEvent<{ type: string }>).detail?.type;
       if (t === "open") setOpen(true);
       else refresh();
     };
     window.addEventListener(AUTH_EVENT, on);
-    return () => window.removeEventListener(AUTH_EVENT, on);
+    window.addEventListener("hashchange", onHash);
+    return () => {
+      window.removeEventListener(AUTH_EVENT, on);
+      window.removeEventListener("hashchange", onHash);
+    };
   }, [refresh]);
 
   return (

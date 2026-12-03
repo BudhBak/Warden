@@ -19,6 +19,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import os
 import posixpath
 import re
 import secrets
@@ -233,6 +234,35 @@ def _read_task(conn: Conn, run_id: UUID) -> TaskSpec:
     return TaskSpec.from_json(row["output_json"])
 
 
+REPEAT_SHORTCUT = os.environ.get("WARDEN_REPEAT_SHORTCUT", "1") != "0"
+
+
+def _repeat_of(s: StepCtx, digest: bytes, n: int) -> int | None:
+    """The first earlier patch index *in this run* with the same digest (FSM row 6r), or None. Read from the journal
+    (``patch/<n>`` for supplied diffs, ``patch/index/<n>`` for the Patcher), so a resumed run decides the same way."""
+    if not REPEAT_SHORTCUT:
+        return None
+    with s.conn.transaction():
+        rows = s.conn.execute(
+            "SELECT step_key FROM steps WHERE run_id = %s AND status = 'finished' "
+            "AND (step_key ~ '^patch/[0-9]+$' OR step_key ~ '^patch/index/[0-9]+$') "
+            "AND output_json->>'patch_sha256' = %s",
+            (s.run.run_id, digest.hex()),
+        ).fetchall()
+    earlier = sorted(k for k in (int(str(r["step_key"]).rsplit("/", 1)[1]) for r in rows) if k < n)
+    return earlier[0] if earlier else None
+
+
+def _diff_emitted(s: StepCtx, digest: bytes, n: int) -> dict[str, Any]:
+    prior = _prior_worst(s.conn, digest)
+    out: dict[str, Any] = {"prior_worst": prior, "patch_sha256": digest.hex()}
+    if prior is not None and prior != Verdict.PASS.value:
+        rep = _repeat_of(s, digest, n)
+        if rep is not None:
+            out["repeat_of"] = rep
+    return out
+
+
 def _prior_worst(conn: Conn, digest: bytes) -> str | None:
     with conn.transaction():
         row = conn.execute("SELECT worst FROM patch_verdicts WHERE patch_digest = %s", (digest,)).fetchone()
@@ -388,7 +418,7 @@ def handle_patch(s: StepCtx) -> tuple[Ev, dict[str, Any]]:
         raise TaskError("supplied diff changed under a journalled step")
     s.patch_digest = digest
     s.kernel.diffs[(s.run.run_id, n)] = raw
-    return Ev.DIFF_EMITTED, {"prior_worst": _prior_worst(s.conn, digest), "patch_sha256": digest.hex()}
+    return Ev.DIFF_EMITTED, _diff_emitted(s, digest, n)
 
 
 def _current_diff(s: StepCtx) -> bytes:
@@ -728,8 +758,7 @@ def handle_patch_llm(s: StepCtx) -> tuple[Ev, dict[str, Any]]:
                                 "diff_b64": base64.b64encode(raw).decode()})
     s.patch_digest = digest
     s.kernel.diffs[(s.run.run_id, n)] = raw
-    return Ev.DIFF_EMITTED, {**info, "prior_worst": _prior_worst(s.conn, digest), "patch_sha256": digest.hex(),
-                             "patch_index": n}
+    return Ev.DIFF_EMITTED, {**info, **_diff_emitted(s, digest, n), "patch_index": n}
 
 
 def accepted_holdout(s: StepCtx) -> Holdout | None:

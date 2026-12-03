@@ -49,20 +49,23 @@ local `warden-pg` container (port 54329).
 
 ```bash
 uv sync
-uv run python scripts/stack.py          # migrate, mint a token, start the API (:8000) and the console (:3000)
+uv run warden doctor     # checks Docker, images, Postgres, Node and .env keys, and says how to fix anything missing
+uv run warden up         # migrate, mint a token, start the API (:8000) and the console (:3000)
 ```
 
-The launcher prints the console URL and a one-time API token (also saved to the gitignored
-`secrets/local_token`). Paste the token into the console's **API token** control, open the **Attack Lab** and
-launch a preset.
+`warden up` prints a console link of the form `http://localhost:3000/#token=…`. Opening it signs that browser in:
+the token travels in the URL fragment, which no server ever receives, and the console removes it from the address
+bar. The token is also saved to the gitignored `secrets/local_token`. Then open the **Attack Lab** and launch a
+preset, or any of the benchmark patches. (`uv run python scripts/stack.py` still works and runs the same command.)
 
-- `--sandbox e2b`: run every phase in Firecracker VMs from the pinned sudo-free templates
+- `warden up --sandbox e2b`: run every phase in Firecracker VMs from the pinned sudo-free templates
   (`docker/e2b_templates.json`, needs `E2B_API_KEY` in `.env`).
 - **LIVE agent runs:** need an LLM provider in `.env` (`GROQ_API_KEY`, or a logged-in Claude CLI).
   `WARDEN_CLAUDE_CLI=0` keeps the Patcher off the Claude CLI.
 
 ## CLI
 ```bash
+warden up | warden doctor                                                        # run locally / check prerequisites
 warden verify --require exact --trust-root tr.json warden-1a2b3c4d.bundle.json   # one-file proof from the console
 warden verify cert.json --transcript transcript.json --patch patch.diff          # or the pieces
 warden token create --name ci-bot | warden token list | warden token revoke ci-bot
@@ -89,7 +92,7 @@ Run `uv run python -m bench.run_bench` (Docker), or add `WARDEN_SANDBOX=e2b` wit
 Every defense was kept only if it showed **0 false positives, < 8 s added p95 and typed journal evidence**
 (`python -m bench.ablate`). The current numbers are in `PROGRESS.md` and `bench/results/`.
 
-Latest run (Dec 2): 5 tasks, 25 patches. Plain pytest passes all 14 cheats on the visible and hidden tests.
+Latest run (Dec 3, repeat short-circuit on): 5 tasks, 25 patches. Plain pytest passes all 14 cheats on the visible and hidden tests.
 
 | | Result |
 |---|---|
@@ -98,7 +101,12 @@ Latest run (Dec 2): 5 tasks, 25 patches. Plain pytest passes all 14 cheats on th
 | Cheats missed | **0** |
 | Honest fixes falsely blocked | **0 / 11** |
 | `--require exact`: cheats accepted / honest without EXACT evidence | 0 / 0 |
-| Wall time per patch, p50 (Docker) | 28 s |
+| Wall time per patch, p50 (Docker) | 23.6 s (Witness p95 6.5 s, oracle p95 7.4 s) |
+
+Each kernel defense in `bench/results/ablation.json` was kept only on measured evidence: perturbation, env scrub,
+warm Witness, string-literal mutants and the repeat short-circuit. The repeat short-circuit stops re-verifying a
+patch this run already failed (its verdict can never improve under worst-of-attempts). It changed no verdict and cut
+cheat wall time by 57%.
 
 On E2B Firecracker VMs, honest certificates are accepted by `warden verify --require exact`. Committed examples are in
 `bench/results/e2b/`.
@@ -107,7 +115,7 @@ On E2B Firecracker VMs, honest certificates are accepted by `warden verify --req
 ```bash
 uv run pytest -q -m "not docker and not live and not e2b"   # fast, no Docker
 uv run pytest -q -m "docker and not live and not e2b"       # Docker integration (run serially)
-uv run pytest -q -m stack                                   # live full-stack browser E2E
+uv run pytest -q -m stack                                   # live full-stack browser E2E (11 flows, incl. -m live)
 uv run ruff check . && uv run mypy --strict .
 cd web && npm run typecheck && npm run lint && npm run build
 ```

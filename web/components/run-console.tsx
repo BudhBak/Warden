@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { API_BASE, ApiError, api } from "@/lib/api";
 import { FSM_RAIL, type StateName, type Verdict } from "@/lib/contract";
 import { useDerived, useRunStream, type RunStreamState } from "@/lib/sse";
-import { cn, fmtElapsed, num, str } from "@/lib/util";
+import { cn, escapeControl, fmtElapsed, num, str } from "@/lib/util";
 import { ModeBadge } from "./attack-lab";
 import { EvidenceTabs, ChainTable } from "./evidence";
 import { ApiOffline, Badge, CopyButton, Empty, Glyph, Panel, Skeleton, useAsync, type Sev } from "./primitives";
@@ -121,6 +121,27 @@ export function RunConsole({ runId }: { runId: string }) {
 
   return (
     <div className="space-y-6">
+      {d?.explanation ? (
+        <Panel className="p-4" >
+          <div data-testid="why-card">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-semibold">Why this verdict</h2>
+              <span className="text-[11px] text-muted">templated from kernel fields</span>
+            </div>
+            <p className="mt-1 text-base font-medium" data-testid="why-headline">
+              {escapeControl(d.explanation.headline)}
+            </p>
+            {d.explanation.lines.length > 0 ? (
+              <ul className="mt-2 list-disc space-y-0.5 pl-5 text-sm text-muted" data-testid="why-lines">
+                {d.explanation.lines.map((l, i) => (
+                  <li key={i}>{escapeControl(l)}</li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        </Panel>
+      ) : null}
+
       {/* L0 */}
       <Panel className="p-4">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -154,7 +175,15 @@ export function RunConsole({ runId }: { runId: string }) {
           </button>
           <span className="font-mono text-xs text-muted">{running ? "elapsed " : "took "}{fmtElapsed(Math.max(0, elapsed))}</span>
           <span className="ml-auto flex items-center gap-2">
-            {verifyCmd ? <CopyButton text={verifyCmd} label="Copy verify command" className="px-2 py-1 text-xs" /> : <span className="text-xs text-muted">verify command appears with the certificate</span>}
+            {verifyCmd ? (
+              <CopyButton text={verifyCmd} label="Copy verify command" className="px-2 py-1 text-xs" />
+            ) : terminal && verdict !== "PASS" ? (
+              <span className="text-xs text-muted" data-testid="no-certificate">
+                no certificate: only PASS runs are signed
+              </span>
+            ) : (
+              <span className="text-xs text-muted">verify command appears with the certificate</span>
+            )}
           </span>
         </div>
         <div className="mt-2 font-mono text-[11px] text-muted">{runId}</div>

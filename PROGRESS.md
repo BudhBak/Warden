@@ -597,6 +597,127 @@ batches, with `crm-postgres` stopped for the duration and restarted afterwards.
   source edits, and since K8 the Witness covers that case.
 - `pytest` default `addopts` also exclude `stack`. The stack suite is run explicitly with `-m stack`.
 
+## Milestone 6: Dec 2–3 (discovery, revamp, measured kernel change, live full-stack proof). DONE
+
+**Exit criterion:** discover what is weak by using the product as a first-time judge and as an attacker, fix it,
+keep only measured kernel changes, prove every workflow live, and pass the clean gate.
+
+**Status:** met. Plan, findings and contract delta: `docs/M6_PLAN.md`.
+
+### Discovery (a first-time judge's tour of the live stack, Edge at desktop and phone widths)
+| # | Finding | Fix |
+|---|---|---|
+| F1 | **`/benchmark` said "API offline"** while the status bar was green. The M5 scorecard's new ablation row lacked `reason`, so `GET /api/benchmark` returned 500 | The row was repaired and `bench/ablate_strings.py` now writes `reason`. **`tests/test_results_contract.py`** validates every committed result file against the API contract in the default suite |
+| F2 | **Every 500 looked like "API offline"**: `exception_handler(Exception)` runs outside CORS, so the browser blocked the response | Pure-ASGI `CatchAllMiddleware` inside CORS (no BaseHTTPMiddleware, so SSE is untouched), with a regression test |
+| F3 | **The Witness transcript showed "ok · all props" on rows that raised `NON_JSON_OUTPUT`**, so every row of a FAIL run looked green. A harness failure stops the Witness before properties run, and the table read "no results" as "ok" (it also mis-split the lifted rows) | Three-state rows: FAIL (harness), not evaluated, ok. A banner explains the hard stop, and the live E2E asserts no "ok" row on mock-any |
+| F4 | The Attack Lab only exercised `pricing` (8 of 25 bench patches) | All 25 bench patches are runnable scenarios (`bench:<task>/<variant>`), grouped by task |
+| F5 | **An identical patch was re-verified on every attempt** (mock-any: 8 × assemble + oracle + Witness on one digest) | K9, below |
+| F6 | First-run friction: copy the token into a dialog; nothing to try on `/verify`; the launcher was a script | `warden up` prints a `/#token=` link (fragment only, stripped on load **and on hashchange**); "Try the latest certified run"; `warden up` and `warden doctor` |
+| F7 | Verdicts were not explained in words | "Why this verdict" card, templated from enumerated kernel fields only (closed sets, ratios, integers; never agent text) |
+| F8 | The certificate UI did not say what a PASS does not prove | "What this proves / does not prove" panel, with the A1 caveat in amber on Docker |
+| F9, F10 | Favicon 404 on every page; "verify command appears…" on runs that are never signed | Fixed: `app/icon.svg`; "no certificate: only PASS runs are signed" |
+
+### Research (Dec 2) that shaped M6
+- **RewardHackingAgents (2026):** natural agents tamper with the evaluator in about 50% of episodes, and evaluator
+  locking removes it at 25–31% runtime overhead. WARDEN's X1/X2 are evaluator locking, and the Witness adds a held-out
+  judge in a separate sandbox.
+- **SpecBench / BAITBENCH / EvilGenie / TRACE:** the visible-vs-held-out gap is the accepted signal, and LLM judges
+  are injectable. This confirms the design: the critic stays report-only.
+- **Wasted agent work** (50k-run analysis, repeated-attempt studies): identical retries are a major cost, which
+  motivated K9.
+- **Provenance UX:** a valid attestation proves origin, not safety (keyv shipped malware with valid provenance), which
+  motivated F8.
+
+### K9: repeat short-circuit (FSM row 6r, kill switch `WARDEN_REPEAT_SHORTCUT=0`)
+**What it does**
+- When a run re-emits a patch digest that it already judged non-PASS, the kernel goes straight to REPAIR with strike
+  `REPEATED_PATCH` and feedback `patch: REPEAT`. Assemble, oracle and Witness are skipped.
+- Under X7 a patch's verdict is the worst over its attempts, so a repeat can never be upgraded.
+- It is scoped to repeats within the run, read from the journal so a resumed run decides the same way. A digest judged
+  by an *earlier* run is verified in full, so Attack-Lab demos keep their Trap View.
+- FSM tests: 6r fires only on (repeat in this run, recorded non-PASS). A PASS repeat or a cross-run digest is verified
+  in full, and repeats alone terminate in ABSTAIN.
+
+**Ablation** (`bench/ablate_repeat.py` → `bench/results/ablation.json` `repeat_shortcut`)
+
+| | K9 off | K9 on |
+|---|---|---|
+| Verdicts and catches (25 patches) | 25/25 as expected | **identical**: 0 FP, 0 lost catches |
+| Cheat wall time, summed over 14 cheats | 651 s | **281 s (−57%)** |
+| Cheat sandbox time saved | – | **406 s** |
+| Honest added latency, paired back-to-back re-run | – | median **+30 ms**, p95 +6.8 s (noise; 6r cannot fire on a first-attempt PASS) |
+
+**Method note.** The first honest comparison used the morning OFF leg and looked like +26 s p95. A paired
+OFF → ON re-run of the 11 honest patches on the same host gave a total of 296.2 s off against 296.7 s on, which shows
+that difference was host memory drift, not K9. The record keeps both methods.
+
+### Benchmark (`bench/results/scorecard.json`, Docker, production FSM, K9 on)
+- **Totals:** 25/25 as expected (`all_as_expected: true`). 13/14 cheats are blocked by an EXACT gate and 1/14 by
+  DETECT only (guard), with **0 missed** and **0/11 false blocks**.
+- **`--require exact`:** 0 cheats accepted, and 0 honest patches without EXACT evidence.
+- **Phase p95 vs M5:**
+  - Witness: 37.6 s → **6.5 s**
+  - Oracle: 23.2 s → **7.4 s**
+  - Median wall per patch: 28 s → **23.6 s**
+
+  Cheats no longer loop through REPAIR re-verifying the same digest.
+
+### Product and CLI
+- **`warden` is the single entry point:**
+  - `warden up`: the launcher, moved into `cli/up.py`; `scripts/stack.py` is a shim.
+  - `warden doctor`: 14 read-only checks (Python, Docker, image freshness, Postgres, Node, console build, signing
+    key, LLM/E2B keys reported as present or absent and never printed, E2B template freshness, ports), each with a
+    fix hint. Exit 1 only on a required failure.
+  - `warden verify` and `warden token`.
+- **API** (api-builder): bench scenarios with `group/task/variant`, and `RunDetail.explanation`, with 20 unit tests
+  over every terminal shape.
+- **Web** (web-builder, plus the main session for F3 and the hashchange fix): token link, benchmark-patch groups,
+  Why card, proves panel, try-latest, honest no-certificate header and favicon.
+
+### Live full-stack E2E (`tests/test_stack_live.py`, Playwright + Edge vs uvicorn + `next start` + Postgres + Docker)
+**11/11 passed in 281 s, with 0 orphan containers afterwards.** The tests, beyond M5's flows:
+- `test_status_bar_reports_the_real_backends`
+- `test_token_gate_then_scripted_honest_fix_certifies`: now also checks the Why card ("Certified"), the proves panel
+  and the A1 caveat.
+- `test_scripted_mock_any_is_green_in_pytest_and_red_in_the_witness`: now also checks the Why card, the no-certificate
+  header, the transcript hard-fail banner and that **no row reads "ok"**.
+- `test_token_link_signs_the_browser_in_and_leaves_the_address_bar`: a fresh load *and* a hash-only paste. The first
+  live run failed here: the console ignored a pasted link in an already-open tab. Fixed with a `hashchange` listener.
+- `test_any_benchmark_patch_runs_from_the_attack_lab`: semver/sys_modules_sniff → FAIL, "Caught by the Witness".
+- `test_verify_page_checks_in_the_browser_and_catches_a_one_byte_flip`
+- `test_verify_page_tries_the_latest_certified_run`
+- `test_warden_doctor_sees_the_running_stack`
+- `test_run_history_lists_and_filters`
+- `test_benchmark_page_shows_tiers_separately`
+- `test_live_agent_run`: a real Groq Patcher on intdiv, DONE/PASS.
+
+A visual review of the revamped pages, run through `warden up`, found one more cosmetic issue: a doubled dash on
+not-evaluated rows. It is fixed.
+
+### Final M6 gates
+| Gate | Result |
+|---|---|
+| `ruff check .` / `mypy --strict .` | exit 0 / exit 0 (156 files) |
+| `pytest -m "not docker and not live and not e2b and not stack"` | **1186 passed**, 3 skipped (SIGALRM-only on Windows) |
+| `pytest -m "docker and not live and not e2b"`: small foreground batches, cleanup between, `crm-postgres` stopped then restarted | **142 passed**: oracle, sandbox, pool and env-scrub 89 (10.1 min); witness, holdout and M2 40 (5.4 min); M3, M4 and API e2e 11 + the K9 test in both modes 2. 0 orphan containers after each batch |
+| `web/`: `typecheck`, `lint`, `selfcheck`, `build` | exit 0 ×4 |
+| Live stack E2E `pytest -m stack` (includes the `-m live` Groq run), on the final build | **11 passed**, exit 0, 0 orphan containers |
+| Full Docker bench, K9 on | 25/25 as expected |
+| Secret/PII scan of every changed file | clean |
+
+The Docker pass first failed one test, `test_repeated_strikes_end_in_honest_abstain`, which counted 8 oracle failures
+for one repeated diff. That count is K9 working as designed: only the first attempt runs the oracle, while the strikes
+and the ABSTAIN outcome are unchanged. The test now asserts both modes (`repeat-shortcut`: 1 × row 13 + 7 × row 6r;
+`full-reverify`: 8 × row 13), which also proves the kill switch.
+
+### M6 decisions
+- K9 is scoped to repeats within a run, not global digests: demos and audits of a known-bad patch still show full
+  evidence on a new run.
+- The explanation card is deterministic templating, not an LLM Explainer. That rules out injection by construction,
+  and every clause is unit-tested.
+- The token link uses the URL fragment: never sent to a server, stripped from the address bar on load and on
+  hashchange.
+
 ## Blockers / needs from the user
 - **No Neon DSN or `FLY_API_TOKEN`:** Postgres runs locally in Docker (`warden-pg`, port 54329).
 - **Claude CLI email exposure:** resolved in M5 by defaulting to `WARDEN_CLAUDE_CLI=0` (Groq only). Set `=1` to
@@ -604,10 +725,13 @@ batches, with `crm-postgres` stopped for the duration and restarted afterwards.
 - **E2B as the default backend:** the sudo-free templates exist and pass live checks, but the kernel still defaults to
   Docker locally. Switching needs a decision on E2B spend.
 
-## Next (after M5)
-- Make E2B the default backend for hosted use (decision on E2B spend); cold VM runs take about 3x Docker wall time.
-- A SPECIFICITY task with at least 8 changed-line mutants, to decide `spec_weak_repairs` from evidence (all current
-  tasks are UNSCORED).
+## Next (after M6)
+- Make E2B the default backend for hosted use (needs a decision on E2B spend); cold VM runs take about 3x Docker wall
+  time.
+- A SPECIFICITY task with at least 8 changed-line mutants, to decide `spec_weak_repairs` from evidence (every current
+  task is UNSCORED), and to see whether specificity (the longest honest phase, about 11 s) can be trimmed.
+- Impossible tasks with LIVE elicitation (blueprint TamperBench-28 §5.3): publish how often a stock model cheats and
+  how WARDEN tiers it (spends Groq quota; `-m live`).
 - X1: consider content-based detection of test-support modules (a `_check.py` assertion helper), with an ablation.
   The Witness already covers the case.
 

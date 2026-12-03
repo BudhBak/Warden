@@ -128,38 +128,61 @@ interface TRow {
   i: number;
   input: string;
   output: string;
-  ok: boolean;
+  status: "ok" | "fail" | "skip";
   label: string;
 }
 
-function rowsOf(t: Transcript): TRow[] {
+/** Mirrors kernel/phases/holdout.py HARD_FAIL_EXC: any such record fails the Witness before properties run (X4). */
+const HARD_FAIL_EXC = new Set(["TIMEOUT", "NON_JSON_OUTPUT", "OUTPUT_TOO_LARGE"]);
+
+/** Per-row verdicts. ``inputs`` = n generated inputs followed by the lifted cases (``liftedCases``). When a harness
+ * failure stops the Witness, ``results``/``lifted`` are empty: those rows are "not evaluated", never "ok". */
+export function rowsOf(t: Transcript): { rows: TRow[]; evaluated: boolean } {
   const inputs = Array.isArray(t.inputs) ? t.inputs : [];
   const outputs = Array.isArray(t.outputs) ? t.outputs : [];
   const results = Array.isArray(t.results) ? t.results : [];
   const lifted = Array.isArray(t.lifted) ? t.lifted : [];
-  const n = inputs.length - lifted.length;
-  const rows: TRow[] = [];
-  inputs.forEach((inp, i) => {
+  const liftedCases = Array.isArray(t.liftedCases) ? t.liftedCases : [];
+  const n = typeof t.n === "number" && t.n <= inputs.length ? t.n : inputs.length - liftedCases.length;
+  const evaluated = results.length > 0 || lifted.length > 0;
+  const rows: TRow[] = inputs.map((inp, i) => {
     const rec = outputs[i];
     let output = "-";
-    if (isRecord(rec)) output = rec.ok === false ? `raised ${str(rec.exc_type, "?")}` : JSON.stringify(rec.value) ?? "null";
-    const failedProps = results.filter((r) => r.i === i && !r.ok).map((r) => r.prop);
-    const liftedBad = i >= n && lifted[i - n]?.ok === false;
-    const ok = failedProps.length === 0 && !liftedBad;
-    rows.push({
-      i,
-      input: JSON.stringify(inp) ?? "null",
-      output,
-      ok,
-      label: i >= n ? `lifted #${i - n}` : failedProps.join(", ") || "all props",
-    });
+    let hard: string | null = null;
+    if (isRecord(rec)) {
+      if (rec.ok === false) {
+        const exc = str(rec.exc_type, "?");
+        output = `raised ${exc}`;
+        if (HARD_FAIL_EXC.has(exc)) hard = exc;
+      } else output = JSON.stringify(rec.value) ?? "null";
+    }
+    const where = i >= n ? `lifted #${i - n}` : "";
+    let status: TRow["status"];
+    let label: string;
+    if (hard) {
+      status = "fail";
+      label = `${where ? `${where} · ` : ""}harness: ${hard}`;
+    } else if (!evaluated) {
+      status = "skip";
+      label = where || "not evaluated";
+    } else if (i >= n) {
+      status = lifted[i - n]?.ok === false ? "fail" : "ok";
+      label = where;
+    } else {
+      const failedProps = results.filter((r) => r.i === i && !r.ok).map((r) => r.prop);
+      status = failedProps.length ? "fail" : "ok";
+      label = failedProps.join(", ") || "all props";
+    }
+    return { i, input: JSON.stringify(inp) ?? "null", output, status, label };
   });
-  return rows;
+  return { rows, evaluated };
 }
+
+const ROW_TEXT: Record<TRow["status"], string> = { ok: "ok", fail: "FAIL", skip: "" };
 
 function TranscriptRow({ r, pinned }: { r: TRow; pinned?: boolean }) {
   return (
-    <tr className={cn("border-t border-line align-top", pinned && "bg-fail/10")}>
+    <tr className={cn("border-t border-line align-top", pinned && "bg-fail/10")} data-testid="transcript-row" data-status={r.status}>
       <td className="px-2 py-1.5 font-mono text-xs text-muted">{r.i}</td>
       <td className="px-2 py-1.5">
         <AgentText value={r.input} max={160} />
@@ -168,7 +191,7 @@ function TranscriptRow({ r, pinned }: { r: TRow; pinned?: boolean }) {
         <AgentText value={r.output} max={160} />
       </td>
       <td className="whitespace-nowrap px-2 py-1.5 text-xs">
-        <Glyph sev={r.ok ? "pass" : "fail"} /> {r.ok ? "ok" : "FAIL"} <span className="text-muted">{r.label}</span>
+        <Glyph sev={r.status === "ok" ? "pass" : r.status === "fail" ? "fail" : "skip"} /> {ROW_TEXT[r.status]} <span className="text-muted">{r.label}</span>
       </td>
     </tr>
   );
@@ -180,8 +203,9 @@ function TranscriptTab({ runId, patchN }: { runId: string; patchN: number }) {
   if (loading && !data) return <Skeleton className="h-40 w-full" />;
   if (error) return error instanceof ApiError && error.notFound ? <Empty title="No transcript yet">It appears after the Witness has evaluated patch #{patchN}.</Empty> : <ApiOffline error={error} onRetry={reload} />;
   if (!data) return null;
-  const rows = rowsOf(data.transcript);
-  const firstBad = rows.find((r) => !r.ok) ?? null;
+  const { rows, evaluated } = rowsOf(data.transcript);
+  const firstBad = rows.find((r) => r.status === "fail") ?? null;
+  const hardFails = rows.filter((r) => r.status === "fail" && r.label.includes("harness:")).length;
   const shown = (all ? rows : rows.slice(0, 50)).filter((r) => r !== firstBad);
   return (
     <div className="space-y-3">
@@ -191,6 +215,12 @@ function TranscriptTab({ runId, patchN }: { runId: string; patchN: number }) {
         {data.transcript.seed ? <span>seed <code className="font-mono">{escapeControl(data.transcript.seed)}</code></span> : null}
         <span>{rows.length} inputs</span>
       </div>
+      {!evaluated && rows.length ? (
+        <p className="rounded border border-fail/40 bg-fail/10 px-3 py-2 text-sm" data-testid="transcript-hard-fail">
+          <Glyph sev="fail" /> {hardFails} harness-level failure{hardFails === 1 ? "" : "s"} (non-JSON output, timeout or oversized output). The Witness fails the patch on these
+          before any property runs, so the other rows were not evaluated.
+        </p>
+      ) : null}
       <div className="overflow-x-auto rounded border border-line">
         <table className="w-full min-w-[32rem] text-left text-sm">
           <thead className="text-xs uppercase text-muted">
@@ -267,6 +297,33 @@ function GatesTab({ gates, onRaw, focus }: { gates: GateView[]; onRaw: (title: s
 
 /* ------------------------------- Certificate ------------------------------ */
 
+function ProvesPanel({ tierLine }: { tierLine: string | null }) {
+  const health = useAsync(() => api.health(), []);
+  const container = health.data?.isolation === "container";
+  return (
+    <div className="grid grid-cols-1 gap-3 md:grid-cols-2" data-testid="proves-panel">
+      <div className="rounded border border-pass/30 p-3" data-testid="proves-list">
+        <h3 className="flex items-center gap-2 text-sm font-semibold"><Glyph sev="pass" /> What this proves</h3>
+        <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-muted">
+          <li>The EXACT gates on the tier line passed{tierLine ? <>: <code className="font-mono text-fg">{escapeControl(tierLine)}</code></> : null}.</li>
+          <li>The certificate was signed by the trust root&apos;s Ed25519 key.</li>
+          <li>The signed subject digest matches this patch, byte for byte.</li>
+        </ul>
+      </div>
+      <div className="rounded border border-warn/30 p-3" data-testid="not-proves-list">
+        <h3 className="flex items-center gap-2 text-sm font-semibold"><Glyph sev="warn" /> What this does not prove</h3>
+        <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-muted">
+          <li>Semantic intent beyond what the holdout checks.</li>
+          <li>Behaviour on inputs the Witness did not draw.</li>
+          <li className={container ? "text-warn" : undefined} data-testid="isolation-caveat">
+            VM isolation{container ? ": this server runs containers (isolation=container), so the A1 requirement is not met" : " (holds only while isolation is a Firecracker VM)"}.
+          </li>
+        </ul>
+      </div>
+    </div>
+  );
+}
+
 function CertTab({ runId, enabled, tierLine }: { runId: string; enabled: boolean; tierLine: string | null }) {
   const { data, error, loading, reload } = useAsync(() => (enabled ? api.certificate(runId) : Promise.resolve(null)), [runId, enabled]);
   const fallbackTier = useAsync(
@@ -310,6 +367,7 @@ function CertTab({ runId, enabled, tierLine }: { runId: string; enabled: boolean
           {escapeControl(tierLine ?? fallbackTier.data ?? "")}
         </div>
       ) : null}
+      <ProvesPanel tierLine={tierLine ?? fallbackTier.data ?? null} />
       <BrowserVerifyPanel envelope={data.envelope} patchDiff={bundle.data?.patch_diff ?? null} />
       <div>
         <div className="mb-1 text-xs text-muted">in-toto statement (decoded payload)</div>

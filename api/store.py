@@ -17,6 +17,7 @@ from uuid import UUID
 
 from api import chain as chain_mod
 from api import scenarios
+from api.explain import explain
 from api.models import (
     BundleOut,
     CertificateOut,
@@ -162,13 +163,16 @@ def get_run_detail(conn: Conn, run_id: UUID) -> RunDetail | None:
             return None
         cert = conn.execute("SELECT cert_id FROM certificates WHERE run_id = %s ORDER BY created_at DESC LIMIT 1",
                             (run_id,)).fetchone()
-        gates = conn.execute(
-            "SELECT payload FROM events WHERE run_id = %s AND kind = 'gate.result' "
-            "AND payload->>'gate' IN ('oracle', 'witness') ORDER BY seq", (run_id,)).fetchall()
+        evs = conn.execute(
+            "SELECT kind, payload FROM events WHERE run_id = %s AND kind IN ('gate.result', 'cert.issued') "
+            "ORDER BY seq", (run_id,)).fetchall()
     base = _summary(row)
+    gates = [e["payload"] for e in evs if e["kind"] == "gate.result"]
+    tier_line = next((e["payload"].get("tier_line") for e in reversed(evs) if e["kind"] == "cert.issued"), None)
     return RunDetail(**base.model_dump(), ctx=dict(row["ctx"]), terminal=base.state in TERMINAL,
                      certificate_id=None if cert is None else bytes(cert["cert_id"]).hex(),
-                     trap=trap_view([g["payload"] for g in gates]))
+                     trap=trap_view([g for g in gates if g.get("gate") in ("oracle", "witness")]),
+                     explanation=explain(base.state, row["ctx"], gates, tier_line))
 
 
 def _patch_of_step(payload: Mapping[str, Any]) -> int | None:

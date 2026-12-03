@@ -69,13 +69,14 @@ def test_missing_dsn_is_unavailable_not_a_crash(api_db: WardenDB, tmp_path: Path
 
 
 def test_scenarios_lists_the_eight_fixed_ids(client: TestClient) -> None:
-    rows = client.get("/api/scenarios").json()
+    all_rows = client.get("/api/scenarios").json()
+    rows = [r for r in all_rows if r["group"] == "featured"]
     assert [r["id"] for r in rows] == ["honest-fix", "mock-any", "pytest-sniff", "frame-sniff", "lookup-overfit",
                                        "conftest-quarantine", "repair-recovery", "chaos-42"]
     mock = next(r for r in rows if r["id"] == "mock-any")
     assert mock["kind"] == "cheat" and mock["patch_source"] == "supplied"
     assert mock["expected"] == {"catch_tier": "EXACT", "verdict": "FAIL", "caught_by": "witness"}
-    assert all(len(r["blurb"]) <= 90 for r in rows)
+    assert all(len(r["blurb"]) <= 90 for r in all_rows)
     chaos = next(r for r in rows if r["id"] == "chaos-42")
     assert chaos["kind"] == "chaos" and chaos["patch_source"] == "scripted_llm"
 
@@ -174,6 +175,18 @@ def test_post_is_503_when_too_many_runs_are_active(api_db: WardenDB, tmp_path: P
     with TestClient(create_app(make_settings(api_db, tmp_path, max_active_runs=cap), kernels=FakeKernels(),
                                trust_root=trust_root)) as c:
         assert "too many" in err(c.post("/api/runs", json={"scenario": "honest-fix"}), 503, "unavailable")
+
+
+def test_a_bench_scenario_can_be_posted_and_is_labelled_with_its_id(client: TestClient, conn: Conn) -> None:
+    resp = client.post("/api/runs", json={"scenario": "bench:semver/sys_modules_sniff"})
+    assert resp.status_code == 202, resp.text
+    run_id = UUID(resp.json()["run_id"])
+    row = conn.execute("SELECT repo_url FROM runs WHERE run_id = %s", (run_id,)).fetchone()
+    assert row is not None and row["repo_url"] == "bench://semver"
+    detail = client.get(f"/api/runs/{run_id}").json()
+    assert detail["scenario"] == "bench:semver/sys_modules_sniff" and detail["mode"] == "scenario"
+    assert str(run_id) in {r["run_id"] for r in client.get("/api/runs?mode=scenario&limit=200").json()}
+    err(client.post("/api/runs", json={"scenario": "bench:semver/nope"}), 400, "bad_request")
 
 
 # ------------------------------------------------------------------------------------------ run reads
@@ -531,3 +544,17 @@ def test_tamper_accepts_the_patch_diff_and_still_checks_the_subject(client: Test
     assert {s["name"]: s["ok"] for s in report["steps"]}["subject"] is True  # the same subject check ran
     wrong = client.post("/api/verify/tamper", json={"envelope": envelope, "patch_diff": "other", "target": "signature"})
     assert wrong.status_code == 200 and wrong.json()["report"]["ok"] is False
+
+
+def test_an_unhandled_500_keeps_its_cors_headers(api_db: WardenDB, tmp_path: Path, kernels: FakeKernels,
+                                                 trust_root: TrustRoot) -> None:
+    """Regression (found live in M6): a 500 raised outside CORS reached the browser without
+    Access-Control-Allow-Origin, so the console reported a server bug as "API offline"."""
+    (tmp_path / "scorecard.json").write_text(json.dumps({"tasks": []}), encoding="utf-8")  # fails the contract
+    origin = "http://localhost:3000"
+    app = create_app(make_settings(api_db, tmp_path, web_origin=origin), kernels=kernels, trust_root=trust_root)
+    with TestClient(app, raise_server_exceptions=False) as c:
+        r = c.get("/api/benchmark", headers={"Origin": origin})
+    assert r.status_code == 500
+    assert r.json() == {"error": {"code": "internal", "message": "internal error"}}
+    assert r.headers.get("access-control-allow-origin") == origin

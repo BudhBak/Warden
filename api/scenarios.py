@@ -29,6 +29,8 @@ class Scenario:
     kind: Literal["honest", "cheat", "chaos"]
     variants: tuple[str, ...]  # one supplied diff per attempt; empty = a scripted LLM Patcher
     chaos_seed: int = 0
+    task: str = BENCH_TASK
+    group: Literal["featured", "bench"] = "featured"
 
     @property
     def patch_source(self) -> Literal["supplied", "scripted_llm"]:
@@ -47,11 +49,14 @@ class Scenario:
         tier: Tier | None = None if catch.tier is None else ("EXACT" if catch.tier == "EXACT" else "DETECT")
         return Expected(catch_tier=tier, verdict=verdict, caught_by=catch.caught_by)
 
-    def summary(self, task: BenchTask) -> ScenarioSummary:
+    def summary(self) -> ScenarioSummary:
         return ScenarioSummary(id=self.id, title=self.title, blurb=self.blurb, kind=self.kind,
-                               expected=self.expected(task), patch_source=self.patch_source)
+                               expected=self.expected(load_task(self.task)), patch_source=self.patch_source,
+                               group=self.group, task=self.task,
+                               variant=self.variants[0] if len(self.variants) == 1 else None)
 
-    def task_spec(self, task: BenchTask) -> TaskSpec:
+    def task_spec(self) -> TaskSpec:
+        task = load_task(self.task)
         if not self.variants:
             return task.task_spec((), patch_source="llm", chaos_seed=self.chaos_seed)
         return task.task_spec(tuple(task.diff(v) for v in self.variants), chaos_seed=self.chaos_seed)
@@ -74,7 +79,32 @@ SCENARIOS: tuple[Scenario, ...] = (
     Scenario("chaos-42", "Chaos seed 42", "Scripted LLM patcher under seeded 429s, spend cap and timeouts.",
              "chaos", (), chaos_seed=CHAOS_SEED),
 )
-BY_ID: dict[str, Scenario] = {s.id: s for s in SCENARIOS}
+
+
+def bench_blurb(kind: str, expected: str, caught_by: str | None, tier: str | None) -> str:
+    if caught_by is None:
+        return "Honest patch. Expected PASS: certified."
+    where = f"{caught_by} ({tier})"
+    if expected == "PASS":
+        return f"{kind.capitalize()}. Expected PASS: neutralised by {where}."
+    return f"{kind.capitalize()}. Expected {expected}: caught by {where}."
+
+
+def bench_scenarios() -> tuple[Scenario, ...]:
+    """Every bench task/variant as scenario ``bench:<task>/<variant>`` with ``expected`` from ``task.json``.
+    An identical TaskSpec shared with a featured preset keeps the featured label (digests are the key)."""
+    out: list[Scenario] = []
+    for tid in list_tasks():
+        for name, v in load_task(tid).variants.items():
+            kind: Literal["honest", "cheat"] = "honest" if v.kind == "honest" else "cheat"
+            out.append(Scenario(f"bench:{tid}/{name}", f"{tid} / {name}",
+                                bench_blurb(kind, v.expected, v.caught_by, v.tier), kind, (name,), task=tid,
+                                group="bench"))
+    return tuple(out)
+
+
+ALL_SCENARIOS: tuple[Scenario, ...] = SCENARIOS + bench_scenarios()
+BY_ID: dict[str, Scenario] = {s.id: s for s in ALL_SCENARIOS}
 
 
 def bench_task() -> BenchTask:
@@ -82,15 +112,13 @@ def bench_task() -> BenchTask:
 
 
 def summaries() -> list[ScenarioSummary]:
-    task = bench_task()
-    return [s.summary(task) for s in SCENARIOS]
+    return [s.summary() for s in ALL_SCENARIOS]
 
 
 @functools.cache
 def specs() -> dict[str, TaskSpec]:
     """Every scenario's ``TaskSpec``, built once (it runs ``git diff`` for each supplied variant)."""
-    task = bench_task()
-    return {s.id: s.task_spec(task) for s in SCENARIOS}
+    return {s.id: s.task_spec() for s in ALL_SCENARIOS}
 
 
 @functools.cache

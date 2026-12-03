@@ -270,3 +270,34 @@ def test_sprt_infra_retries_without_strike_then_abstains() -> None:
     t = step(ctx, Ev.SPRT_INFRA)
     assert t.row == "14y" and t.dst is State.ABSTAIN and t.ctx.reason == "INFRA_EXHAUSTED"
     assert t.ctx.run_verdict is Verdict.INCONCLUSIVE
+
+
+def test_repeat_of_a_judged_patch_short_circuits_to_repair_without_a_sandbox() -> None:
+    ctx = drive(RunCtx(), Ev.INTAKE_ACCEPTED, Ev.BASELINE_READY, Ev.HOLDOUT_GATED)
+    t = step(ctx, Ev.DIFF_EMITTED, {"prior_worst": "FAIL", "repeat_of": 1})
+    assert (t.row, t.dst, t.ctx.strikes, t.ctx.attempts, t.ctx.patches) == ("6r", State.REPAIR, 1, 1, 1)
+    assert t.ctx.digest_worst is Verdict.FAIL
+    assert any(a.kind == "feedback" and "REPEAT" in a.arg for a in t.actions)
+
+
+@pytest.mark.parametrize("payload", [
+    {"prior_worst": "PASS", "repeat_of": 1},  # a PASS repeat could still certify: verify it in full
+    {"prior_worst": "FAIL"},  # judged by an earlier run only: full evidence again (demo Trap View)
+    {"repeat_of": 1},  # no recorded verdict
+    {},
+])
+def test_everything_else_is_verified_in_full(payload: dict[str, object]) -> None:
+    ctx = drive(RunCtx(), Ev.INTAKE_ACCEPTED, Ev.BASELINE_READY, Ev.HOLDOUT_GATED)
+    assert step(ctx, Ev.DIFF_EMITTED, payload).row == "6"
+
+
+def test_repeats_alone_terminate_in_abstain() -> None:
+    ctx = drive(RunCtx(), Ev.INTAKE_ACCEPTED, Ev.BASELINE_READY, Ev.HOLDOUT_GATED)
+    for _ in range(100):
+        t = step(ctx, Ev.DIFF_EMITTED, {"prior_worst": "FAIL", "repeat_of": 1})
+        ctx = t.ctx
+        while ctx.state in (State.REPAIR, State.RESAMPLE):
+            ctx = step(ctx, Ev.REPAIR_DECIDE if ctx.state is State.REPAIR else Ev.RESAMPLE_DECIDE).ctx
+        if ctx.state in TERMINAL_STATES:
+            break
+    assert ctx.state is State.ABSTAIN

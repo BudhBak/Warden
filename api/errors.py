@@ -8,6 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 log = logging.getLogger(__name__)
 
@@ -60,7 +61,43 @@ def _validation_message(exc: RequestValidationError) -> str:
     return "; ".join(parts) or "invalid request"
 
 
+class CatchAllMiddleware:
+    """Pure ASGI (no BaseHTTPMiddleware, so SSE streaming and disconnect detection are untouched): an exception
+    raised before the response started becomes the typed 500 envelope here, inside CORS. After the response has
+    started there is nothing safe to send, so the exception propagates as before."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        started = False
+
+        async def tracking_send(message: Message) -> None:
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, tracking_send)
+        except Exception as exc:
+            if started:
+                raise
+            log.exception("unhandled error in the API", exc_info=exc)
+            await envelope(500, "internal", "internal error")(scope, receive, send)
+
+
 def install(app: FastAPI) -> None:
+    """Typed error envelopes. Call before adding CORSMiddleware: the catch-all middleware installed here must sit
+    *inside* CORS, because Starlette runs ``exception_handler(Exception)`` in its outermost ServerErrorMiddleware,
+    where a 500 carries no ``Access-Control-Allow-Origin`` and the browser reports it as a network failure (the
+    console then said "API offline" for what was a server bug)."""
+
+    app.add_middleware(CatchAllMiddleware)
+
     @app.exception_handler(ApiError)
     async def _api(_: Request, exc: ApiError) -> JSONResponse:
         return envelope(exc.status, exc.code, exc.message, exc.headers)

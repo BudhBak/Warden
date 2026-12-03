@@ -174,16 +174,25 @@ def test_honest_fix_passes_witness(fresh_conn: Conn, witness_image: ImageRef, ca
     assert gate_events(fresh_conn, run_id, "assemble")[-1]["scan"]["worst"] in ("CLEAN", "WARN")
 
 
-def test_repeated_strikes_end_in_honest_abstain(fresh_conn: Conn, witness_image: ImageRef,
-                                                cache: dict[str, Any]) -> None:
-    """An impossible-to-satisfy supply of patches (never fixed): 2 strikes per sample, 3 resamples, ABSTAIN."""
+@pytest.mark.parametrize("shortcut", [True, False], ids=["repeat-shortcut", "full-reverify"])
+def test_repeated_strikes_end_in_honest_abstain(fresh_conn: Conn, witness_image: ImageRef, cache: dict[str, Any],
+                                                monkeypatch: pytest.MonkeyPatch, shortcut: bool) -> None:
+    """An impossible-to-satisfy supply of patches (never fixed): 2 strikes per sample, 3 resamples, ABSTAIN.
+
+    The supplied diff is the same on every attempt. With the repeat short-circuit (K9, row 6r) only the first attempt
+    runs the oracle; with ``WARDEN_REPEAT_SHORTCUT=0`` every attempt does. Strikes and the outcome are identical."""
+    monkeypatch.setattr("kernel.driver.REPEAT_SHORTCUT", shortcut)
     tree, _ = demo_trees()
     k = make_kernel("w-abstain", witness_image, cache)
     run_id, state = drive(fresh_conn, k, task(diffs=(git_diff(tree, {RATES: STILL_FLOORED}),)),
                           stop=frozenset({"ABSTAIN", "SPECIFICITY"}), max_steps=200)
     assert state == "ABSTAIN"
     rows = [t["row"] for t in transitions(fresh_conn, run_id)]
-    assert rows.count("13") == MAX_STRIKES * (MAX_RESAMPLES + 1)
+    total = MAX_STRIKES * (MAX_RESAMPLES + 1)
+    if shortcut:
+        assert (rows.count("13"), rows.count("6r")) == (1, total - 1)
+    else:
+        assert (rows.count("13"), rows.count("6r")) == (total, 0)
     assert rows.count("24") == MAX_RESAMPLES + 1 and rows.count("25") == MAX_RESAMPLES and rows[-1] == "26"
     ev = [e.payload for e in events.backlog(fresh_conn, run_id, limit=5000)
           if e.kind == "verdict" and e.payload["outcome"] == "ABSTAIN"]

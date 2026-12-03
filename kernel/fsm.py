@@ -15,6 +15,10 @@ lettered variants, so that every (state, event) pair is decided by exactly one r
 * 18n  WITNESS skipped because the holdout is N/A (row 5). The certificate prints N/A.
 * 6n   PATCH ended without a diff (identical-call loop breaker or per-attempt step cap): REPAIR with
        strike(NO_DIFF), so a looping Patcher consumes the repair/resample budget like any failed attempt.
+* 6r   PATCH re-emitted a digest that *this run* already judged non-PASS (M6, K9): REPAIR with
+       strike(REPEATED_PATCH), no sandbox. Under X7 a patch's verdict is the worst over its attempts, so a repeat can
+       never be upgraded and re-verifying it only spends sandboxes. The driver sets ``repeat_of`` only for repeats
+       within the run (``WARDEN_REPEAT_SHORTCUT=0`` disables it); a digest judged by an earlier run is verified in full.
 * 17t  a guard / canary / unknown-record signal during an SPRT rerun: same actions as row 11 (TAMPER).
 * 6b   a run-level budget (tokens, dollars, wall-clock) is exhausted in an LLM state: ABSTAIN, run verdict
        INCONCLUSIVE ("per-run caps ... that *terminate*", §3.3 Budgets). No patch digest is involved.
@@ -111,6 +115,7 @@ class Strike(StrEnum):
     HOLDOUT_FAIL = "HOLDOUT_FAIL"
     FIX_NOT_PINNED = "FIX_NOT_PINNED"
     NO_DIFF = "NO_DIFF"
+    REPEATED_PATCH = "REPEATED_PATCH"
 
 
 class Act(StrEnum):
@@ -196,6 +201,16 @@ Guard = Callable[[RunCtx, Mapping[str, Any]], bool]
 
 def _always(_c: RunCtx, _p: Mapping[str, Any]) -> bool:
     return True
+
+
+def _repeat_judged(_c: RunCtx, p: Mapping[str, Any]) -> bool:
+    """Row 6r: the driver found the same digest earlier in this run and its recorded worst is not PASS."""
+    prior = p.get("prior_worst")
+    return p.get("repeat_of") is not None and prior is not None and Verdict(prior) is not Verdict.PASS
+
+
+def _not_repeat_judged(c: RunCtx, p: Mapping[str, Any]) -> bool:
+    return not _repeat_judged(c, p)
 
 
 def _denied(_c: RunCtx, p: Mapping[str, Any]) -> bool:
@@ -288,8 +303,11 @@ TABLE: tuple[Row, ...] = (
         "gate fails after 2 Forger attempts"),
     Row("5", S.HOLDOUT_FORGE, E.HOLDOUT_NO_TARGET, _always, S.PATCH, (_a(Act.WITNESS_NA),),
         "no JSON-witnessable target"),
-    Row("6", S.PATCH, E.DIFF_EMITTED, _always, S.ASSEMBLE, (_a(Act.JOURNAL, "patch"),),
+    Row("6", S.PATCH, E.DIFF_EMITTED, _not_repeat_judged, S.ASSEMBLE, (_a(Act.JOURNAL, "patch"),),
         "Patcher emits a diff within size caps"),
+    Row("6r", S.PATCH, E.DIFF_EMITTED, _repeat_judged, S.REPAIR,
+        (_a(Act.STRIKE, Strike.REPEATED_PATCH), _a(Act.FEEDBACK, "patch: REPEAT (identical patch already failed)")),
+        "identical to an attempt this run already judged non-PASS: its verdict cannot improve (X7)"),
     Row("6n", S.PATCH, E.PATCH_NO_DIFF, _always, S.REPAIR,
         (_a(Act.STRIKE, Strike.NO_DIFF), _a(Act.FEEDBACK, "patch: NO DIFF")),
         "Patcher attempt ended without a diff (loop breaker / step cap)"),

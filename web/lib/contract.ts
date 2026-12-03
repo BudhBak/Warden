@@ -33,6 +33,10 @@ export interface ScenarioSummary {
   kind: "honest" | "cheat" | "chaos" | "custom";
   expected: { catch_tier: Tier | null; verdict: Verdict; caught_by: string | null };
   patch_source: "supplied" | "scripted_llm";
+  /** M6: "featured" presets vs "bench:<task>/<variant>" benchmark patches. Absent on older APIs. */
+  group?: "featured" | "bench";
+  task?: string;
+  variant?: string;
 }
 
 export interface CustomTask {
@@ -123,6 +127,8 @@ export interface RunDetail extends RunSummary {
   terminal: boolean;
   certificate_id: string | null;
   trap: TrapView | null;
+  /** M6: templated server-side from kernel fields. Absent on older APIs. */
+  explanation?: { headline: string; lines: string[] } | null;
 }
 
 export interface EventOut {
@@ -160,6 +166,9 @@ export interface Transcript {
   outputs?: Array<Record<string, unknown>>;
   results?: Array<{ prop: string; i: number; ok: boolean }>;
   lifted?: Array<{ case: number; ok: boolean }>;
+  /** Number of generated inputs; ``inputs`` continues with one entry per lifted case. */
+  n?: number;
+  liftedCases?: unknown[];
   [k: string]: unknown;
 }
 
