@@ -9,7 +9,8 @@ with ``--trust-bundle-root``: a bundle must not be able to vouch for itself. The
 is 0 only if every step that ran passed and the ``--require`` policy holds.
 
 ``--require exact`` additionally refuses a certificate whose EXACT tier is not PASS (e.g. a DETECT-only run whose
-holdout failed the gate reads ``EXACT: N/A``) or whose sandboxes were containers rather than VMs (assumption A1).
+holdout failed the gate reads ``EXACT: N/A``) or whose sandboxes were containers rather than Firecracker VMs
+(containers share the host kernel).
 """
 
 from __future__ import annotations
@@ -42,7 +43,8 @@ def require_exact(report: VerifyReport) -> list[str]:
         reasons.append(f"verificationResult is {pred.get('verificationResult')}")
     isolation = pred.get("inputs", {}).get("environment", {}).get("isolation", "unknown")
     if isolation != "firecracker-vm":
-        reasons.append(f"sandbox isolation is {isolation!r}; A1 requires a VM (firecracker-vm)")
+        reasons.append(f"sandbox isolation is {isolation!r}: EXACT needs Firecracker VM isolation "
+                       "(containers share the host kernel)")
     return reasons
 
 

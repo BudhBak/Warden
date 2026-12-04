@@ -1,4 +1,4 @@
-"""in-toto Statement v1 with predicate ``https://warden.dev/verdict/v1`` (blueprint §3.9.2 + contract §4.1).
+"""in-toto Statement v1 with predicate ``https://warden.dev/verdict/v1`` (blueprint §3.9.2 + docs/API.md).
 
 The statement is built from kernel-side evidence only (journal, gate events, SQL worst-of-attempts). No agent
 string enters it except as a digest. Numbers are integers and seeds are strings: there are **no floats in signed

@@ -1,4 +1,4 @@
-"""``warden token``: manage API bearer tokens (docs/M5_PLAN.md §3.1).
+"""``warden token``: manage API bearer tokens (docs/API.md, "Auth").
 
     warden token create --name NAME    # prints the token once; only its sha256 is stored
     warden token list

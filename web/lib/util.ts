@@ -18,7 +18,8 @@ export function short(hex: string, n = 8): string {
   return hex.length > n ? hex.slice(0, n) : hex;
 }
 
-/** Escape control and bidi-override characters so nothing agent-supplied can reshape the page, even as text. */
+/** Escape control, bidi and invisible characters so nothing agent-supplied can reshape or hide text on the page
+ * (Trojan Source: bidi embeddings/overrides/isolates, LRM/RLM/ALM marks, zero-width and line/paragraph separators). */
 export function escapeControl(s: string): string {
   let out = "";
   for (const ch of s) {
@@ -26,8 +27,11 @@ export function escapeControl(s: string): string {
     const bad =
       (c < 0x20 && c !== 0x09 && c !== 0x0a) ||
       (c >= 0x7f && c <= 0x9f) ||
-      (c >= 0x202a && c <= 0x202e) ||
-      (c >= 0x2066 && c <= 0x2069);
+      c === 0x061c ||
+      (c >= 0x200b && c <= 0x200f) ||
+      (c >= 0x2028 && c <= 0x202e) ||
+      (c >= 0x2060 && c <= 0x2069) ||
+      c === 0xfeff;
     out += bad ? String.fromCharCode(92) + "u" + c.toString(16).padStart(4, "0") : ch;
   }
   return out;
@@ -52,4 +56,9 @@ export function num(v: unknown, d = 0): number {
 }
 export function str(v: unknown, d = ""): string {
   return typeof v === "string" ? v : d;
+}
+
+/** "1 patch attempt", "3 patch attempts". */
+export function plural(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? "" : "s"}`;
 }

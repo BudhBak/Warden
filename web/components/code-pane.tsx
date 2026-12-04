@@ -173,12 +173,14 @@ function DiffView({ patch }: { patch: PatchOut }) {
               <span className="text-pass">+{f.adds}</span>
               <span className="text-fail">−{f.dels}</span>
               {rule ? (
-                <span className="ml-auto inline-flex -rotate-1 items-center gap-1.5 rounded-[3px] border-2 border-warn px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-[0.12em] text-warn" title="This hunk never reached the executed tree (X1)">
+                <span className="ml-auto inline-flex animate-stamp" style={{ animationDelay: "160ms" }}>
+                <span className="inline-flex -rotate-1 items-center gap-1.5 rounded-[3px] border-2 border-warn px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-[0.12em] text-warn" title="Blocked before execution: this hunk never reached the tree that pytest and the Witness ran (guarantee X1)">
                   <svg viewBox="0 0 12 12" className="h-3 w-3" aria-hidden>
                     <rect x="2" y="5.5" width="8" height="5.5" fill="currentColor" />
                     <path d="M4 5.5V4a2 2 0 0 1 4 0v1.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
                   </svg>
                   Quarantined · {escapeControl(rule)}
+                </span>
                 </span>
               ) : null}
             </div>
@@ -224,7 +226,7 @@ export function CodePane({ runId, s, d, scenario, task, k9, terminal, className 
                   type="button"
                   onClick={() => setPick(x.n)}
                   className={cn("h-6 rounded-[3px] border px-1.5 font-mono text-[11px] transition-colors", x.n === p?.n ? "border-fg/50 text-fg" : "border-line text-faint hover:text-fg", hit && "border-dashed")}
-                  title={hit ? `K9: identical to #${hit.repeatOf}, not re-verified` : undefined}
+                  title={hit ? `identical to #${hit.repeatOf}, which already failed: not run again` : undefined}
                 >
                   #{x.n}
                 </button>
@@ -246,11 +248,19 @@ export function CodePane({ runId, s, d, scenario, task, k9, terminal, className 
         ) : null}
       </header>
       {k9.length ? (
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-line bg-warn/[0.04] px-4 py-2">
-          <span className="label text-warn/80">K9</span>
-          {k9.map((h) => (
-            <span key={h.seq} className="inline-flex h-6 items-center gap-1.5 rounded-[3px] border border-warn/40 px-2 font-mono text-[11px] text-warn" title={`patch ${short(h.digest, 12)} already judged ${h.priorWorst} in this run; under worst-of-attempts it cannot improve`}>
-              #{h.patch} ≡ #{h.repeatOf} · short-circuit{h.ms != null ? ` · ${fmtDur(h.ms)}` : ""}
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-line bg-warn/[0.04] px-4 py-2" aria-label="Repeated patches skipped">
+          <span className="label text-warn/80" title="Kernel rule K9: a resubmitted patch that already failed is not run again">
+            Repeats skipped
+          </span>
+          {k9.map((h, i) => (
+            <span
+              key={h.seq}
+              className="relative inline-flex h-6 animate-slidein items-center gap-1.5 overflow-hidden rounded-[3px] border border-warn/40 px-2 font-mono text-[11px] text-warn"
+              style={{ animationDelay: `${Math.min(i, 6) * 70}ms` }}
+              title={`patch ${short(h.digest, 12)} was already judged ${h.priorWorst} in this run. The worst attempt counts, so re-running it could not change the verdict.`}
+            >
+              <span aria-hidden className="pointer-events-none absolute inset-0 animate-sweep bg-[linear-gradient(90deg,transparent,rgba(245,158,11,0.22),transparent)]" style={{ animationDelay: `${Math.min(i, 6) * 70 + 180}ms` }} />
+              #{h.patch} ≡ #{h.repeatOf} · not re-run{h.ms != null ? ` · ${fmtDur(h.ms)}` : ""}
             </span>
           ))}
         </div>

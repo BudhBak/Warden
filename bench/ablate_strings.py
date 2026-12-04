@@ -1,4 +1,4 @@
-"""Ablation record for K1 (string-literal mutants in the holdout gate, docs/M5_PLAN.md).
+"""Ablation record for K1 (string-literal mutants in the holdout gate, M5; see PROGRESS.md).
 
 The defense acts in the *gate*, so it is measured end to end through the production FSM (``bench.run_bench``),
 one leg per setting of ``WARDEN_STRING_MUTANTS``, and merged into ``bench/results/ablation.json``:

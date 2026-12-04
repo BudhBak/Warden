@@ -5,9 +5,12 @@ Certificates record ``isolation = "container"`` for runs on this backend, and ``
 --require exact`` refuses them: assumption A1 (VM isolation) does not hold for containers.
 
 Each sandbox is a fresh container started with:
-  --network none (every phase except A, which gets the default bridge for package-index access)
-  --read-only rootfs, tmpfs /tmp (noexec, nosuid), --cap-drop ALL, no-new-privileges, pids/memory caps,
+  --network none (every phase; A gets the default bridge only with WARDEN_DOCKER_PATCH_EGRESS=1)
+  --read-only rootfs, tmpfs /tmp (noexec, nosuid), --cap-drop ALL, no-new-privileges, pids/memory caps (no swap),
   the uid 1000 sandbox user, and a host staging dir bind-mounted read-only at /w.
+
+Command output is drained in fixed-size chunks and only the first ``max_output`` bytes (+1, to detect truncation)
+are kept, so agent code that floods stdout/stderr cannot grow the kernel process's memory.
 """
 
 from __future__ import annotations
@@ -18,11 +21,12 @@ import secrets
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import TracebackType
-from typing import Self
+from typing import IO, Self
 
 from kernel.sandboxes.base import (
     INTERNET_PHASES,
@@ -50,6 +54,57 @@ def _docker(*args: str, timeout: float = 120.0, stdin: bytes | None = None) -> s
         raise SandboxError("docker CLI not found") from exc
     except subprocess.TimeoutExpired as exc:
         raise SandboxError(f"docker {args[0]} timed out") from exc
+
+
+_CHUNK = 64 * 1024
+
+
+def _drain(stream: IO[bytes], cap: int, sink: bytearray) -> None:
+    """Read ``stream`` to EOF, keeping at most ``cap`` bytes; the rest is read and discarded so the writer never
+    blocks on a full pipe (which would turn an output flood into a hang instead of a timeout)."""
+    try:
+        while chunk := stream.read(_CHUNK):
+            room = cap - len(sink)
+            if room > 0:
+                sink += chunk[:room]
+    except (OSError, ValueError):
+        pass  # the pipe was closed under us (kill): what was read so far stands
+
+
+def _feed(stream: IO[bytes], data: bytes) -> None:
+    try:
+        stream.write(data)
+    except (BrokenPipeError, OSError, ValueError):
+        pass  # the child exited without reading all of stdin
+    finally:
+        try:
+            stream.close()
+        except OSError:
+            pass
+
+
+def bounded_communicate(proc: subprocess.Popen[bytes], stdin: bytes | None, timeout_s: float,
+                        cap: int) -> tuple[bytes, bytes, bool]:
+    """Like ``Popen.communicate`` but memory-bounded: returns (stdout[:cap], stderr[:cap], timed_out). Each stream
+    keeps ``cap`` bytes; callers pass ``max_output + 1`` so a flood is still detectable as truncation."""
+    out, err = bytearray(), bytearray()
+    assert proc.stdout is not None and proc.stderr is not None
+    threads = [threading.Thread(target=_drain, args=(proc.stdout, cap, out), daemon=True),
+               threading.Thread(target=_drain, args=(proc.stderr, cap, err), daemon=True)]
+    if stdin is not None and proc.stdin is not None:
+        threads.append(threading.Thread(target=_feed, args=(proc.stdin, stdin), daemon=True))
+    for t in threads:
+        t.start()
+    timed_out = False
+    try:
+        proc.wait(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        proc.kill()
+        proc.wait()
+    for t in threads[:2]:
+        t.join(timeout=10)
+    return bytes(out), bytes(err), timed_out
 
 
 class DockerSandbox:
@@ -114,11 +169,9 @@ class DockerSandbox:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
-        try:
-            out, err = proc.communicate(input=stdin, timeout=timeout_s)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            out, err = proc.communicate()  # what the CLI already relayed survives the kill
+        out, err, timed_out = bounded_communicate(proc, stdin, timeout_s, max_output + 1)
+        if timed_out:
+            # what the CLI already relayed survives the kill
             self.kill()  # a timeout kills the whole sandbox, so no process can linger
             return ExecResult(
                 -1, out[:max_output], err[:max_output], True, int((time.monotonic() - start) * 1000),
@@ -225,6 +278,7 @@ class DockerProvider:
             "--security-opt", "no-new-privileges",
             "--pids-limit", "256",
             "--memory", "1g",
+            "--memory-swap", "1g",  # equal to --memory: no swap on top of the cap
             "--user", SANDBOX_UID,
             "-v", f"{stage}:{WORK_ROOT}:ro",
             "--label", f"warden.phase={phase.value}",

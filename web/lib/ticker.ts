@@ -136,8 +136,8 @@ export function buildTicker(events: EventOut[]): { lines: TickLine[]; k9: K9Hit[
             key: `k${e.seq}`,
             kind: "k9",
             sev: "warn",
-            title: "K9 short-circuit",
-            detail: `patch #${hit.patch} ≡ #${hit.repeatOf} (already ${hit.priorWorst}) · assemble, oracle and Witness skipped`,
+            title: "repeat skipped",
+            detail: `patch #${hit.patch} is identical to #${hit.repeatOf} (already ${hit.priorWorst}) · not run again`,
             ms: hit.ms,
           });
           break;

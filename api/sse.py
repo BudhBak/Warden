@@ -1,4 +1,4 @@
-"""Server-sent events for one run (contract §5).
+"""Server-sent events for one run (docs/API.md, "SSE").
 
 The stream is a replay of the Postgres journal followed by a 250 ms poll tail, so it needs no NOTIFY and every
 reconnect (``Last-Event-ID: <run_id>:<seq>`` or ``?after=<seq>``) resumes losslessly. The generator owns its own
@@ -35,7 +35,8 @@ def parse_resume(run_id: UUID, last_event_id: str | None, after: int | None) -> 
     seq = after or 0
     if last_event_id:
         rid, sep, num = last_event_id.rpartition(":")
-        if not sep or not num.isdigit() or rid != str(run_id):
+        # ASCII digits only: str.isdigit() also accepts e.g. "²", which int() then rejects (a 500, not a 400)
+        if not sep or not (num.isascii() and num.isdigit()) or len(num) > 18 or rid != str(run_id):
             raise bad_request("Last-Event-ID must be '<run_id>:<seq>' for this run")
         seq = max(seq, int(num))
     return seq

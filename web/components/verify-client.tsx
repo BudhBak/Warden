@@ -96,10 +96,10 @@ function ServerSteps({ report, title, testId }: { report: VerifyReport; title: s
           </span>
         </header>
         <ol className="divide-y divide-line">
-          {report.steps.map((st) => {
+          {report.steps.map((st, i) => {
             const sev: Sev = st.ok === true ? "pass" : st.ok === false ? "fail" : "skip";
             return (
-              <li key={st.name} className={cn("grid grid-cols-[1rem_8rem_1fr] items-baseline gap-3 px-4 py-1.5", st.ok === false && "bg-fail/[0.07]", report.first_failure === st.name && "shadow-[inset_2px_0_0_#F43F5E]")}>
+              <li key={st.name} style={{ animationDelay: `${i * 45}ms` }} className={cn("grid animate-arrive grid-cols-[1rem_8rem_1fr] items-baseline gap-3 px-4 py-1.5", st.ok === false && "bg-fail/[0.07]", report.first_failure === st.name && "shadow-[inset_2px_0_0_#F43F5E]")}>
                 <Glyph sev={sev} />
                 <code className={cn("font-mono text-code", st.ok === false ? "text-fail" : st.ok === null ? "text-faint" : "text-fg")}>{st.name}</code>
                 <span className="min-w-0 break-words text-ui text-muted">{escapeControl(st.detail)}</span>
@@ -188,7 +188,7 @@ function CanonicalPayload({ original, tampered }: { original: string | null; tam
         {rel >= 0 ? (
           <>
             {escapeControl(shown.slice(0, rel))}
-            <mark className="rounded-[2px] bg-fail px-0.5 text-white">{escapeControl(shown[rel] ?? "")}</mark>
+            <mark className="inline-block animate-tick rounded-[2px] bg-fail px-0.5 text-white">{escapeControl(shown[rel] ?? "")}</mark>
             {escapeControl(shown.slice(rel + 1))}
           </>
         ) : (
@@ -216,7 +216,7 @@ const OUT_OF_SCOPE = [
   "VM escape, or a compromised kernel or signer",
   "Semantic intent beyond what the holdout checks",
   "Behaviour on inputs the Witness did not draw",
-  "VM isolation (A1) for container certificates: the tier line says so",
+  "Firecracker VM isolation, for certificates made in containers: the tier line says so",
 ];
 
 function cell(checks: Array<{ name: string; ok: boolean | null }> | null, name: string | null) {
@@ -315,6 +315,12 @@ export function VerifyClient() {
       live = false;
     };
   }, [run]);
+
+  // a server report describes the receipt it was computed for: editing the receipt invalidates it
+  useEffect(() => {
+    setReport(null);
+    setTamper(null);
+  }, [cert, tr, diff]);
 
   const certP = parseJson(cert);
   const trP = parseJson(tr);
@@ -423,9 +429,9 @@ export function VerifyClient() {
               </button>
               <span className="ml-auto flex items-center gap-1.5">
                 <select value={target} onChange={(e) => setTarget(e.target.value as TamperTarget)} aria-label="Tamper target" className="select">
-                  <option value="payload">payload</option>
+                  <option value="payload">payload (signed statement)</option>
                   <option value="signature">signature</option>
-                  <option value="transcript">transcript</option>
+                  <option value="transcript">Witness transcript</option>
                 </select>
                 <button type="button" data-testid="verify-flip-byte" onClick={() => void doTamper()} disabled={!certOk || !trOk || busy !== null} className="btn border-fail/50 text-fail hover:border-fail hover:bg-fail/10">
                   {busy === "tamper" ? "Flipping…" : "Flip 1 byte"}
@@ -468,11 +474,11 @@ export function VerifyClient() {
             <div className="flex flex-wrap items-center gap-2 rounded-tag border border-fail/40 bg-fail/[0.06] px-4 py-2.5 font-mono text-[11.5px] animate-arrive">
               <Glyph sev="fail" />
               <span className="text-muted">
-                flipped <span className="text-fail">{tamper.target}</span> byte @ {tamper.offset}
+                flipped one bit in <span className="text-fail">{tamper.target}</span> byte {tamper.offset}:
               </span>
-              <span className="text-pass">{escapeControl(tamper.before)}</span>
+              <span className="text-pass line-through decoration-fail/60">0x{escapeControl(tamper.before)}</span>
               <span className="text-faint">→</span>
-              <span className="text-fail">{escapeControl(tamper.after)}</span>
+              <span className="inline-block animate-tick text-fail">0x{escapeControl(tamper.after)}</span>
             </div>
           ) : null}
           {serverReport ? <ServerSteps testId="verify-server-result" report={serverReport} title={tamper ? "Server · after flipping 1 byte" : "Server · includes Witness re-evaluation"} /> : null}

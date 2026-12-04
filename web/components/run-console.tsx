@@ -1,12 +1,12 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { API_BASE, ApiError, api } from "@/lib/api";
+import { API_BASE, ApiError, api, verifyCommand } from "@/lib/api";
 import type { Verdict } from "@/lib/contract";
 import { useDerived, useRunStream } from "@/lib/sse";
 import { STATE_PROSE } from "@/lib/stages";
 import { buildTicker, fmtDur } from "@/lib/ticker";
-import { cn, escapeControl, num } from "@/lib/util";
+import { cn, escapeControl, num, plural } from "@/lib/util";
 import { CodePane } from "./code-pane";
 import { ChainTable, ForensicDeck } from "./evidence";
 import { PipelineBar } from "./pipeline";
@@ -50,9 +50,7 @@ export function RunConsole({ runId }: { runId: string }) {
   const verdict: Verdict | null = d?.verdict ?? (s.cert ? "PASS" : null);
   const state = s.fsm ?? d?.state ?? null;
   const certId = d?.certificate_id ?? s.cert?.certificate_id ?? null;
-  const verifyCmd = certId
-    ? `curl -s ${API_BASE}/api/trust-root > tr.json && curl -sOJ ${API_BASE}/api/runs/${runId}/bundle && warden verify --require exact --trust-root tr.json warden-${runId.slice(0, 8)}.bundle.json`
-    : null;
+  const verifyCmd = certId ? verifyCommand(runId) : null;
   const first = s.events[0];
   const lastEv = s.events[s.events.length - 1];
   const elapsed = first ? (terminal && lastEv ? Date.parse(lastEv.created_at) - Date.parse(first.created_at) : now > 0 ? now - Date.parse(first.created_at) : 0) : 0;
@@ -78,9 +76,10 @@ export function RunConsole({ runId }: { runId: string }) {
             </div>
 
             <div className="flex flex-wrap items-stretch gap-2">
-              <div className={cn("flex min-w-[9.5rem] flex-col justify-center rounded-tag border px-3 py-1.5", VERDICT_BOX[vSev])} aria-live="polite">
+              <div className={cn("relative flex min-w-[9.5rem] flex-col justify-center overflow-hidden rounded-tag border px-3 py-1.5 transition-colors duration-500", VERDICT_BOX[vSev])} aria-live="polite">
+                {verdict ? <span key={`wash-${verdict}`} aria-hidden className="flash-wash" /> : null}
                 <span className="label text-current opacity-70">verdict</span>
-                <span className="flex items-center gap-2 font-display text-[22px] font-bold leading-none tracking-[-0.02em]">
+                <span key={verdict ?? (terminal ? "none" : "running")} className={cn("flex origin-left items-center gap-2 font-display text-[22px] font-bold leading-none tracking-[-0.02em]", verdict ? "animate-stamp" : "animate-arrive")}>
                   {verdict ? (
                     <>
                       <Glyph sev={vSev} className="text-[16px]" />
@@ -102,7 +101,7 @@ export function RunConsole({ runId }: { runId: string }) {
                     {state ?? ""}
                   </span>
                 </span>
-                <span className="max-w-[14rem] truncate text-[11px] text-faint">{state && !terminal ? STATE_PROSE[state] : terminal ? `${num(d?.attempts ?? s.ctx?.attempts)} attempt(s)` : "connecting"}</span>
+                <span className="max-w-[14rem] truncate text-[11px] text-faint">{state && !terminal ? STATE_PROSE[state] : terminal ? plural(num(d?.attempts ?? s.ctx?.attempts), "patch attempt") : "connecting"}</span>
               </div>
               <div className="flex min-w-[6.5rem] flex-col justify-center rounded-tag border border-line px-3 py-1.5">
                 <span className="label">{terminal ? "took" : "elapsed"}</span>
@@ -119,18 +118,18 @@ export function RunConsole({ runId }: { runId: string }) {
             <button type="button" onClick={() => setShowChain((v) => !v)} aria-expanded={showChain} className="btn-ghost h-6 font-mono text-[11px]">
               {chain.data ? (
                 <>
-                  <Glyph sev={chain.data.ok ? "pass" : "fail"} /> chain {chain.data.ok ? "OK" : `broken @${chain.data.first_bad_seq ?? "?"}`}
+                  <Glyph sev={chain.data.ok ? "pass" : "fail"} /> hash chain {chain.data.ok ? "intact" : `broken at event ${chain.data.first_bad_seq ?? "?"}`}
                 </>
               ) : (
                 <>
-                  <Glyph sev="skip" /> chain {terminal ? "…" : "verified at the end"}
+                  <Glyph sev="skip" /> hash chain {terminal ? "checking…" : "checked when the run ends"}
                 </>
               )}
             </button>
             <span className="ml-auto flex items-center gap-2">
               {verifyCmd ? (
                 <>
-                  <span className="hidden font-mono text-[11px] text-pass sm:inline">● signed · {certId?.slice(0, 12)}</span>
+                  <span className="hidden animate-arrive font-mono text-[11px] text-pass sm:inline">● signed · {certId?.slice(0, 12)}</span>
                   <CopyButton text={verifyCmd} label="copy offline verify command" className="h-6 px-2" />
                 </>
               ) : terminal && verdict !== "PASS" ? (

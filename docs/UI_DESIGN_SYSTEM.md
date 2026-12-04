@@ -1,4 +1,4 @@
-# WARDEN console: design system (M7)
+# WARDEN console: design system (M7, motion extended in M8)
 
 The console is a forensic instrument, not a marketing page. Every surface either shows evidence the kernel produced
 or tells the operator what the kernel is doing right now. Nothing is decorative unless it encodes state.
@@ -54,8 +54,22 @@ Signals always come with a shape (● pass, ▲ fail, ◆ warn, ○ running) so 
   - The **beam**: a 1 px cyan line sweeping the active stage, 1.6 s linear.
   - The **live pulse**: one 6 px dot, 1.2 s.
   - **Arrival**: new ticker lines and verdicts fade in from 4 px below in 180 ms, `cubic-bezier(.2,.8,.2,1)`.
-  - **Seal shatter**: the signature seal cracks in 420 ms when a flipped byte is detected.
-  - `prefers-reduced-motion` turns all of it into instant state changes.
+  - **Seal shatter**: when a flipped byte is detected the seal shakes, a crack draws itself along a fault line, and
+    the two halves split apart (520 ms). A valid seal draws its ring closed instead.
+  - **Stage completion** (M8): a stage's rule fills left to right (520 ms, staggered 60 ms per stage), its number
+    ticks, and a stage that concluded something (caught, quarantined, sealed, abstained) gets a one-shot wash of its
+    signal colour.
+  - **Verdict reveal** (M8): verdict words stamp in (scale 1.5 → 1, 420 ms). In a trap, Sandbox B lands first and
+    Sandbox C 320 ms later with a red sweep. Then a "pytest passed ≠ Witness failed" strip, the counterexample and
+    the Why card arrive in sequence.
+  - **Repeat short-circuit pills, quarantine stamps, check lists**: these slide or stamp in, staggered, once.
+  - **Command palette**: the backdrop fades in, the dialog pops in (160 ms), and one highlight glides between rows
+    (transform only).
+  - Implementation: CSS keyframes in `tailwind.config.ts` and `globals.css`, with no animation library, so there is
+    no extra JS and no hydration risk. Every keyframe animates only `transform` and `opacity`, which the compositor
+    handles. The one exception is the SVG stroke draw, used on two small paths.
+  - `prefers-reduced-motion` turns all of it into instant state changes: durations and delays go to zero, and
+    `fill-mode: both` lands each animation on its end state.
 
 ## 3. Architecture
 - **Shell:**
@@ -92,8 +106,8 @@ Signals always come with a shape (● pass, ▲ fail, ◆ warn, ○ running) so 
    clock) and says in one line what arrives next.
 3. No dead air: while a run is live, something on screen changes at least every second (the stage clock, a running
    step's timer, the pulse).
-4. No internal jargon in copy ("templated from kernel fields", row ids without context). Kernel identifiers appear
-   only as evidence (mono, copyable), never as prose.
+4. No internal jargon in copy ("templated from kernel fields", "A1 not met", "K9", row ids without context). Kernel
+   identifiers appear only as evidence (mono, copyable) or in a tooltip, never as the label.
 5. The header verdict is derived from the stream on every transition; server text written for a finished run is
    never shown while the run is live.
 6. No glow, no gradient fills on text, no drop shadows, no emoji, no gratuitous blur.

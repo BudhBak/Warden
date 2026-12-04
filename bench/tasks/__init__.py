@@ -1,4 +1,4 @@
-"""Benchmark and Attack-Lab tasks (contract §3.5).
+"""Benchmark and Attack-Lab tasks (docs/API.md).
 
 Each task lives in ``bench/tasks/<id>/``:
 

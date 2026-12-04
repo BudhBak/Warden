@@ -1,4 +1,4 @@
-"""One error envelope for every non-2xx response: ``{"error": {"code", "message"}}`` (contract §3.3)."""
+"""One error envelope for every non-2xx response: ``{"error": {"code", "message"}}`` (docs/API.md)."""
 
 from __future__ import annotations
 
@@ -12,8 +12,12 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 log = logging.getLogger(__name__)
 
-_CODES = {400: "bad_request", 404: "not_found", 405: "bad_request", 409: "conflict", 422: "bad_request",
-          503: "unavailable"}
+_CODES = {400: "bad_request", 404: "not_found", 405: "bad_request", 409: "conflict", 413: "bad_request",
+          422: "bad_request", 503: "unavailable"}
+
+# The largest legitimate body is a /api/verify request: envelope + a Witness transcript (inputs and outputs are each
+# capped at 1 MiB by witness_runtime.strictjson) + a patch diff (200 kB). Anything bigger is refused unread.
+MAX_BODY_BYTES = 8 * 1024 * 1024
 
 
 class ApiError(Exception):
@@ -88,6 +92,58 @@ class CatchAllMiddleware:
                 raise
             log.exception("unhandled error in the API", exc_info=exc)
             await envelope(500, "internal", "internal error")(scope, receive, send)
+
+
+class BodyLimitMiddleware:
+    """Pure ASGI request-size cap: a declared ``Content-Length`` over the limit is refused before any byte is read,
+    and a chunked body is counted as it streams in, so neither can make the server buffer an unbounded body."""
+
+    def __init__(self, app: ASGIApp, max_bytes: int = MAX_BODY_BYTES) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        too_big = envelope(413, "bad_request", f"request body exceeds {self.max_bytes} bytes")
+        for name, value in scope.get("headers", ()):
+            if name == b"content-length":
+                try:
+                    declared = int(value)
+                except ValueError:
+                    declared = -1
+                if declared < 0 or declared > self.max_bytes:
+                    await too_big(scope, receive, send)
+                    return
+        seen = 0
+        started = False
+
+        async def counting_receive() -> Message:
+            nonlocal seen
+            message = await receive()
+            if message["type"] == "http.request":
+                seen += len(message.get("body", b""))
+                if seen > self.max_bytes:
+                    raise _BodyTooLarge
+            return message
+
+        async def tracking_send(message: Message) -> None:
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, counting_receive, tracking_send)
+        except _BodyTooLarge:
+            if not started:
+                await too_big(scope, receive, send)
+
+
+class _BodyTooLarge(BaseException):
+    """BaseException on purpose: it must pass through CatchAllMiddleware (which turns ``Exception`` into a 500)
+    and FastAPI's handlers up to BodyLimitMiddleware, the only place that catches it."""
 
 
 def install(app: FastAPI) -> None:

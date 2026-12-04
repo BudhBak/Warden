@@ -1,4 +1,4 @@
-"""HTTP endpoint tests: the real FastAPI app over a real Postgres, no Docker (contract §3.2, §3.3)."""
+"""HTTP endpoint tests: the real FastAPI app over a real Postgres, no Docker (docs/API.md)."""
 
 from __future__ import annotations
 

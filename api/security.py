@@ -1,4 +1,4 @@
-"""Bearer-token authentication and the per-token submission rate limit (M5 §3.1).
+"""Bearer-token authentication and the per-token submission rate limit (docs/API.md, "Auth").
 
 Token hashing, lookup and revocation are ``kernel.auth``'s (constant-time compare, only ``sha256(token)`` stored).
 This module only extracts the header, applies the policy and rate-limits. A token value is never logged or echoed.

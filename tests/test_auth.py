@@ -1,4 +1,4 @@
-"""API bearer tokens (docs/M5_PLAN.md §3.1): only hashes stored, revocation, least privilege."""
+"""API bearer tokens (docs/API.md, "Auth"): only hashes stored, revocation, least privilege."""
 
 from __future__ import annotations
 

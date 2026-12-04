@@ -1,4 +1,4 @@
-"""``warden verify``: fail-closed certificate verification (blueprint §3.9.3, contract §4.2–4.3).
+"""``warden verify``: fail-closed certificate verification (blueprint §3.9.3, docs/API.md).
 
 Steps, always reported in this order with these names. ``ok`` is ``True``, ``False``, or ``None`` (skipped
 because an input was not supplied or an earlier step failed):

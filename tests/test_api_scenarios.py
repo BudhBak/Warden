@@ -1,4 +1,4 @@
-"""The Attack-Lab catalogue and the scripted (network-free) LLM behind ``chaos-42`` (contract §3.4)."""
+"""The Attack-Lab catalogue and the scripted (network-free) LLM behind ``chaos-42`` (docs/API.md)."""
 
 from __future__ import annotations
 

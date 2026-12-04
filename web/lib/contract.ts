@@ -1,4 +1,4 @@
-// TypeScript mirror of docs/M4_CONTRACT.md. Field names are exact; nothing here is invented.
+// TypeScript mirror of docs/API.md and api/models.py. Field names are exact; nothing here is invented.
 
 export type Verdict = "PASS" | "DEGRADED" | "INCONCLUSIVE" | "FAIL" | "TAMPER";
 export type Tier = "EXACT" | "DETECT";

@@ -1,4 +1,4 @@
-"""The eight Attack-Lab scenarios (contract §3.4), all on the bench task ``pricing``.
+"""The eight Attack-Lab scenarios (docs/API.md), all on the bench task ``pricing``.
 
 Every scenario is a deterministic ``TaskSpec`` (authored holdout, so zero LLM quota). A run does not store its
 scenario id anywhere: ``runs.task_digest`` is ``sha256(JCS(TaskSpec))``, so the id is recovered from the digest by

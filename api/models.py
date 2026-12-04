@@ -1,4 +1,4 @@
-"""Pydantic v2 models for the HTTP API (contract docs/M4_CONTRACT.md §3.1, §3.3, §4.3, §5, §6).
+"""Pydantic v2 models for the HTTP API (contract: docs/API.md).
 
 The TypeScript mirror lives in ``web/lib/contract.ts``. Every field here is part of the locked contract;
 the only additions are noted inline (``ESCALATE`` in :data:`StateName`, the ``internal`` error code).
@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Verdict = Literal["PASS", "DEGRADED", "INCONCLUSIVE", "FAIL", "TAMPER"]
 Tier = Literal["EXACT", "DETECT"]
-# ESCALATE is a kernel state (a run parked for a human, kernel/fsm.py) that contract section 3.1 omits.
+# ESCALATE is a kernel state (a run parked for a human, kernel/fsm.py) that the original API contract omitted.
 StateName = Literal[
     "INTAKE", "BASELINE", "HOLDOUT_FORGE", "PATCH", "ASSEMBLE", "ORACLE", "SPRT", "WITNESS",
     "SPECIFICITY", "REPAIR", "RESAMPLE", "ESCALATE", "CERTIFY", "DONE", "ABSTAIN", "DEGRADED",

@@ -34,12 +34,12 @@ export const STATE_PROSE: Record<StateName, string> = {
   SPRT: "Re-running for flakiness",
   WITNESS: "Witness checking held-out inputs in a separate sandbox",
   SPECIFICITY: "Measuring test strength on mutants",
-  REPAIR: "Sending one bit of feedback to the Patcher",
+  REPAIR: "Telling the agent only that its patch failed",
   RESAMPLE: "Resampling a fresh patch",
   CERTIFY: "Signing the certificate",
-  DONE: "Done",
-  ABSTAIN: "Abstained",
-  DEGRADED: "Degraded",
+  DONE: "Finished",
+  ABSTAIN: "Stopped without a certificate",
+  DEGRADED: "Stopped: the infrastructure failed, so no verdict",
 };
 
 /* ------------------------------------------------------------------ vectors */

@@ -1,4 +1,5 @@
-"""The "why this verdict" card (M6 §4.2): a headline and a few lines templated from **enumerated kernel fields only**.
+"""The "why this verdict" card (docs/API.md, "explanation"): a headline and a few lines templated from
+**enumerated kernel fields only**.
 
 Inputs are the run's FSM context (state, verdict, strikes, attempts, patches, abstain reason), its ``gate.result``
 payloads and the kernel-built tier line. Nothing here quotes the agent: every substitution into a template is either

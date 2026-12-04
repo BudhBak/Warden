@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -23,7 +24,9 @@ from kernel.fsm import (
 )
 from kernel.verdict import Verdict
 
-BLUEPRINT = Path(r"C:\Users\HP\zyrelix\research\WARDEN_CEILING_BLUEPRINT.md")
+# The private design blueprint, when it sits next to this repo (or at WARDEN_BLUEPRINT); otherwise the check skips.
+BLUEPRINT = Path(os.environ.get("WARDEN_BLUEPRINT")
+                 or Path(__file__).resolve().parents[2] / "zyrelix" / "research" / "WARDEN_CEILING_BLUEPRINT.md")
 
 
 def drive(ctx: RunCtx, *events: tuple[Ev, dict[str, object]] | Ev) -> RunCtx:

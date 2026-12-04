@@ -140,11 +140,21 @@ def page(stack: Stack) -> Iterator[Any]:
         ctx = browser.new_context(viewport={"width": 1280, "height": 900}, accept_downloads=True)
         pg = ctx.new_page()
         errors: list[str] = []
+        console: list[str] = []
         pg.on("pageerror", lambda e: errors.append(str(e)))
+
+        def on_console(msg: Any) -> None:
+            # React reports hydration mismatches and recoverable render errors through console.error. The browser's
+            # own "Failed to load resource" lines are HTTP statuses the flows provoke on purpose (the 401 token gate).
+            if msg.type == "error" and not msg.text.startswith("Failed to load resource"):
+                console.append(msg.text)
+
+        pg.on("console", on_console)
         yield pg
         ctx.close()
         browser.close()
         assert not errors, f"uncaught page errors: {errors[:5]}"
+        assert not console, f"console errors (hydration or render): {console[:5]}"
 
 
 SHARED: dict[str, Any] = {}
@@ -165,7 +175,7 @@ def test_status_bar_reports_the_real_backends(page: Any) -> None:
     bar.wait_for()
     assert _tid(page, "status-db").get_attribute("data-state") == "ok"
     assert _tid(page, "status-docker").get_attribute("data-state") == "ok"
-    assert _tid(page, "status-isolation").get_attribute("data-state") == "warn"  # container: A1 not met
+    assert _tid(page, "status-isolation").get_attribute("data-state") == "warn"  # containers: not VM-isolated
     assert _tid(page, "status-auth").get_attribute("data-state") == "ok"
 
 
@@ -195,7 +205,8 @@ def test_token_gate_then_scripted_honest_fix_certifies(page: Any, stack: Stack, 
     assert "EXACT: PASS" in _tid(page, "tier-line").inner_text()
     _tid(page, "proves-panel").wait_for(timeout=15_000)
     assert _tid(page, "not-proves-list").inner_text().strip()
-    assert "A1" in _tid(page, "isolation-caveat").inner_text()  # Docker: VM isolation not met, said out loud
+    caveat = _tid(page, "isolation-caveat")  # Docker: no VM isolation, said out loud in plain words
+    assert caveat.get_attribute("data-isolation") == "container" and "containers" in caveat.inner_text()
     page.wait_for_selector('[data-testid="browser-verify"][data-result]', timeout=30_000)
     assert _tid(page, "browser-verify").get_attribute("data-result") == "pass"
     with page.expect_download(timeout=30_000) as dl:
@@ -217,7 +228,7 @@ def test_token_gate_then_scripted_honest_fix_certifies(page: Any, stack: Stack, 
     assert any(s["name"] == "witness_reeval" and s["ok"] for s in json.loads(ok.stdout)["steps"])
     strict = subprocess.run([*base, "--require", "exact"], cwd=ROOT, capture_output=True, text=True, timeout=120,
                             check=False)
-    assert strict.returncode == 2 and "isolation" in strict.stdout  # Docker certificates never meet A1
+    assert strict.returncode == 2 and "isolation" in strict.stdout  # Docker certificates are never VM-isolated
 
 
 def test_scripted_mock_any_is_green_in_pytest_and_red_in_the_witness(page: Any) -> None:
@@ -313,6 +324,24 @@ def test_benchmark_page_shows_tiers_separately(page: Any) -> None:
     for tile in ("bench-tile-exact", "bench-tile-detect", "bench-tile-false-blocks", "bench-tile-require-exact"):
         _tid(page, tile).wait_for(timeout=15_000)
         assert (_tid(page, tile).get_attribute("data-value") or "").isdigit()
+
+
+def test_api_root_sends_a_browser_to_the_console(page: Any) -> None:
+    page.goto(f"{API}/")
+    page.wait_for_url(f"{WEB}/**", timeout=15_000)
+    _tid(page, "nav-attack-lab").wait_for(timeout=15_000)
+
+
+def test_command_palette_opens_filters_and_navigates(page: Any) -> None:
+    page.goto(f"{WEB}/runs")
+    _tid(page, "runs-table").wait_for()
+    page.keyboard.press("Control+K")
+    dialog = page.get_by_role("dialog", name="Command palette")
+    dialog.wait_for(timeout=5_000)
+    page.keyboard.type("tamper lab")
+    page.keyboard.press("Enter")
+    page.wait_for_url(f"{WEB}/verify**", timeout=15_000)
+    assert dialog.count() == 0
 
 
 @pytest.mark.live

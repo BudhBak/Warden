@@ -92,6 +92,63 @@ summary::-webkit-details-marker {
   }
 }
 
+@keyframes wash {
+  0% {
+    opacity: 0.18;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes split-l {
+  to {
+    transform: translate(-3px, 1.5px) rotate(-2.5deg);
+  }
+}
+@keyframes split-r {
+  to {
+    transform: translate(3px, -1px) rotate(2deg);
+  }
+}
+
+/* M8 motion utilities. Causal only: each one plays once when the kernel changes state (docs/UI_DESIGN_SYSTEM.md). */
+@layer utilities {
+  /* SVG strokes drawn in: pathLength="1" on the element makes the dash maths unit-free */
+  .stroke-draw {
+    stroke-dasharray: 1;
+    stroke-dashoffset: 1;
+    animation: draw 600ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+  /* a one-shot wash over a pane that just concluded; the colour comes from `currentColor` */
+  .flash-wash {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: currentColor;
+    opacity: 0;
+    animation: wash 1100ms ease-out both;
+  }
+  /* the broken seal's halves drift apart along the crack once it has been drawn */
+  .seal-half {
+    transform-box: view-box;
+    transform-origin: 50% 50%;
+    animation-duration: 520ms;
+    animation-delay: 260ms;
+    animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+    animation-fill-mode: both;
+  }
+  .seal-half-l {
+    animation-name: split-l;
+  }
+  .seal-half-r {
+    animation-name: split-r;
+  }
+  .stagger > * {
+    animation-delay: calc(var(--i, 0) * 70ms);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -99,5 +156,9 @@ summary::-webkit-details-marker {
     animation-duration: 0.001ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
+    animation-delay: 0ms !important;
+  }
+  .stroke-draw {
+    stroke-dashoffset: 0;
   }
 }

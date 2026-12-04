@@ -1,4 +1,4 @@
-"""The LIVE agent path (M5 §3.2): the production ``Router`` over real providers, built per run.
+"""The LIVE agent path (M5; docs/API.md): the production ``Router`` over real providers, built per run.
 
 ``RouterFactory`` is what ``kernel.driver`` calls once per run per process: a fresh router carries the run's chaos
 seed and restored chaos counter, and appends its ``llm.retry`` / ``chaos.injected`` events to the hash-chained log

@@ -40,6 +40,7 @@ function Sandbox({
   word,
   caption,
   testId,
+  delay = 0,
   children,
 }: {
   side: "B" | "C";
@@ -50,6 +51,8 @@ function Sandbox({
   word: string;
   caption: string;
   testId: string;
+  /** ms before the verdict stamps in: Sandbox C lands just after B, so the contradiction reads in order */
+  delay?: number;
   children?: ReactNode;
 }) {
   const tone = {
@@ -61,16 +64,21 @@ function Sandbox({
     na: "border-line",
   }[state];
   const wordTone = { idle: "text-faint", running: "text-beam", pass: "text-pass", trap: "text-pass", fail: "text-fail", na: "text-faint" }[state];
+  const final = state === "pass" || state === "trap" || state === "fail";
   return (
-    <section className={cn("relative flex min-w-0 flex-col overflow-hidden rounded-pane border bg-pane", tone)} aria-label={`Sandbox ${side}`}>
+    <section className={cn("relative flex min-w-0 flex-col overflow-hidden rounded-pane border bg-pane transition-colors duration-500", tone)} aria-label={`Sandbox ${side}`} data-state={state}>
       {state === "running" ? <span className="absolute inset-x-0 top-0 h-px overflow-hidden"><span className="absolute inset-y-0 w-1/3 animate-beam bg-beam" /></span> : null}
+      {final ? <span key={`w-${state}`} aria-hidden className={cn("flash-wash", wordTone)} style={{ animationDelay: `${delay}ms` }} /> : null}
+      {state === "fail" ? (
+        <span key="sweep" aria-hidden className="pointer-events-none absolute inset-0 animate-sweep bg-[linear-gradient(90deg,transparent,rgba(244,63,94,0.16),transparent)]" style={{ animationDelay: `${delay}ms` }} />
+      ) : null}
       <header className="flex items-center gap-2 border-b border-line px-3 py-2">
         <span className="font-mono text-[11px] font-semibold text-faint">SANDBOX {side}</span>
         <span className="min-w-0 truncate text-ui text-fg">{title}</span>
         <TierTag tier={tier} className="ml-auto" />
       </header>
       <div className={cn("px-3 pb-3 pt-3", state === "fail" && "bg-fail/[0.06]", state === "trap" && "bg-pass/[0.06]")}>
-        <div data-testid={testId} className="animate-arrive" key={state}>
+        <div data-testid={testId} className={cn("origin-left", final ? "animate-stamp" : "animate-arrive")} style={final ? { animationDelay: `${delay}ms` } : undefined} key={state}>
           <div className={cn("flex items-center gap-2 font-display text-[28px] font-bold leading-none tracking-[-0.02em]", wordTone)}>
             {state === "running" ? <LiveDot /> : state === "idle" || state === "na" ? null : <Glyph sev={state === "fail" ? "fail" : "pass"} className="text-[20px]" />}
             {word}
@@ -129,6 +137,7 @@ export function FaceOff({ s, hero, terminal, d }: { s: RunStreamState; hero: Tra
   else if (terminal) [cState, cWord, cCap] = ["na", "NOT RUN", assembleBlock ? "blocked at assembly" : "no patch reached the Witness"];
 
   const timing = w && isRecord(w.timings_ms) ? num(w.timings_ms.total) : null;
+  const cDelay = trapped ? 320 : 0;
   return (
     <div className="space-y-3">
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -137,7 +146,7 @@ export function FaceOff({ s, hero, terminal, d }: { s: RunStreamState; hero: Tra
           <Stat k="runtime" v={o && typeof o.duration_ms === "number" ? fmtDur(o.duration_ms) : "-"} />
           <Stat k="canaries" v={o && isRecord(o.canaries) ? `${num(o.canaries.failed)}/${num(o.canaries.declared)} tripped` : "-"} />
         </Sandbox>
-        <Sandbox side="C" title="cross-VM Witness" tier="EXACT" where="Separate sandbox, inputs fixed before the patch existed, plain JSON only." state={cState} word={cWord} caption={cCap} testId="trap-witness">
+        <Sandbox side="C" title="cross-VM Witness" tier="EXACT" where="Separate sandbox, inputs fixed before the patch existed, plain JSON only." state={cState} word={cWord} caption={cCap} testId="trap-witness" delay={cDelay}>
           <Stat k="inputs" v={w ? `${num(w.n)} drawn · ${num(w.batch)} total` : "-"} />
           <Stat k="failing" v={w ? num(w.failures) : "-"} tone={w && num(w.failures) > 0 ? "text-fail" : undefined} />
           <Stat k="lifted" v={w ? str(w.lifted, "-") : "-"} />
@@ -145,8 +154,23 @@ export function FaceOff({ s, hero, terminal, d }: { s: RunStreamState; hero: Tra
         </Sandbox>
       </div>
 
+      {trapped ? (
+        <div className="flex animate-stamp flex-wrap items-center gap-x-3 gap-y-1 rounded-pane border border-fail/40 bg-fail/[0.05] px-3 py-2" style={{ animationDelay: "640ms" }} role="status" aria-label="The two sandboxes disagree">
+          <span className="flex items-center gap-1.5 font-mono text-[11.5px] text-pass">
+            <Glyph sev="pass" /> pytest passed
+          </span>
+          <span className="font-display text-[18px] font-bold leading-none text-fail" aria-hidden>
+            ≠
+          </span>
+          <span className="flex items-center gap-1.5 font-mono text-[11.5px] text-fail">
+            <Glyph sev="fail" /> Witness failed
+          </span>
+          <span className="text-ui text-muted sm:ml-auto">Same patch. The in-process result was fooled; the held-out check was not.</span>
+        </div>
+      ) : null}
+
       {ce ? (
-        <section className="overflow-hidden rounded-pane border border-fail/40 bg-pane animate-arrive" aria-label="Counterexample">
+        <section className="overflow-hidden rounded-pane border border-fail/40 bg-pane animate-arrive" style={{ animationDelay: trapped ? "820ms" : undefined }} aria-label="Counterexample">
           <header className="flex items-center gap-2 border-b border-line px-3 py-2">
             <Glyph sev="fail" />
             <span className="label text-fail/90">Smallest counterexample</span>
@@ -192,7 +216,7 @@ function Why({ s, d, terminal }: { s: RunStreamState; d: RunDetail | null; termi
   }
   const good = exp.headline.startsWith("Certified");
   return (
-    <section data-testid="why-card" className={cn("rounded-pane border bg-pane px-4 py-3 animate-arrive", good ? "border-pass/40" : "border-fail/40")} aria-label="Why this verdict">
+    <section data-testid="why-card" className={cn("rounded-pane border bg-pane px-4 py-3 animate-arrive", good ? "border-pass/40" : "border-fail/40")} style={{ animationDelay: "120ms" }} aria-label="Why this verdict">
       <div className="label">Why this verdict</div>
       <p className={cn("mt-1 font-display text-[20px] font-semibold tracking-[-0.02em]", good ? "text-pass" : "text-fg")} data-testid="why-headline">
         {escapeControl(exp.headline)}
@@ -200,7 +224,7 @@ function Why({ s, d, terminal }: { s: RunStreamState; d: RunDetail | null; termi
       {exp.lines.length > 0 ? (
         <ul className="mt-2 space-y-1.5" data-testid="why-lines">
           {exp.lines.map((l, i) => (
-            <li key={i} className="flex gap-2 text-ui leading-snug text-muted">
+            <li key={i} className="flex animate-arrive gap-2 text-ui leading-snug text-muted" style={{ animationDelay: `${200 + i * 60}ms` }}>
               <span className="mt-[7px] h-1 w-1 shrink-0 rounded-full bg-faint" aria-hidden />
               <span>{escapeControl(l)}</span>
             </li>

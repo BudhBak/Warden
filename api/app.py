@@ -1,4 +1,4 @@
-"""WARDEN HTTP API (contract docs/M4_CONTRACT.md §3.2).
+"""WARDEN HTTP API (contract: docs/API.md).
 
 ``uvicorn api.app:app`` serves it. Handlers only insert run rows and read Postgres; the worker threads started in
 the lifespan (``api/workers.py``) do all the verification work through the kernel's own lease loop.
@@ -20,7 +20,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, Header, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from pydantic import ValidationError
 
 from api import certs, errors, scenarios, sse, store
@@ -64,6 +64,8 @@ from kernel.driver import Kernel, TaskError, TaskSpec
 log = logging.getLogger(__name__)
 
 MAX_EVENTS_PAGE = 5000
+MAX_SEQ = 2**62  # journal seq is a Postgres bigint: larger cursors are client errors, not DB overflows
+MAX_STREAMS = 48  # each SSE stream holds one Postgres connection; the cap keeps headroom for the workers
 
 
 @dataclass
@@ -75,6 +77,17 @@ class AppCtx:
     limiter: RateLimiter = field(init=False)
     _trust_root: TrustRoot | None = field(default=None, init=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False)
+    streams: int = field(default=0, init=False)
+
+    def open_stream(self) -> None:
+        with self._lock:
+            if self.streams >= MAX_STREAMS:
+                raise errors.unavailable(f"too many live streams (max {MAX_STREAMS}); retry shortly")
+            self.streams += 1
+
+    def close_stream(self) -> None:
+        with self._lock:
+            self.streams = max(0, self.streams - 1)
 
     def __post_init__(self) -> None:
         self.limiter = RateLimiter(self.settings.runs_per_min)
@@ -272,20 +285,28 @@ def get_bundle(run_id: str, ctx: Ctx, conn: Db) -> JSONResponse:
 
 
 @router.get("/runs/{run_id}/events")
-def get_events(run_id: str, conn: Db, after: Annotated[int, Query(ge=0)] = 0,
+def get_events(run_id: str, conn: Db, after: Annotated[int, Query(ge=0, le=MAX_SEQ)] = 0,
                limit: Annotated[int, Query(ge=1, le=MAX_EVENTS_PAGE)] = 1000) -> list[EventOut]:
     rid = known_run(conn, run_id)
     return [store.event_out(e) for e in events.backlog(conn, rid, after, limit)]
 
 
 @router.get("/runs/{run_id}/stream")
-def stream_run(run_id: str, ctx: Ctx, conn: Db, after: Annotated[int | None, Query(ge=0)] = None,
+def stream_run(run_id: str, ctx: Ctx, conn: Db, after: Annotated[int | None, Query(ge=0, le=MAX_SEQ)] = None,
                last_event_id: Annotated[str | None, Header()] = None) -> StreamingResponse:
     rid = known_run(conn, run_id)
     start = sse.parse_resume(rid, last_event_id, after)
     s = ctx.settings
-    body = sse.stream(_dsn(ctx), rid, start, poll_s=s.sse_poll_s, keepalive_s=s.sse_keepalive_s)
-    return StreamingResponse(body, media_type="text/event-stream", headers=sse.HEADERS)
+    ctx.open_stream()
+
+    async def body() -> AsyncIterator[str]:
+        try:
+            async for chunk in sse.stream(_dsn(ctx), rid, start, poll_s=s.sse_poll_s, keepalive_s=s.sse_keepalive_s):
+                yield chunk
+        finally:
+            ctx.close_stream()
+
+    return StreamingResponse(body(), media_type="text/event-stream", headers=sse.HEADERS)
 
 
 @router.get("/runs/{run_id}/patches")
@@ -294,7 +315,7 @@ def get_patches(run_id: str, conn: Db) -> list[PatchOut]:
 
 
 @router.get("/runs/{run_id}/transcript")
-def get_transcript(run_id: str, conn: Db, patch: Annotated[int | None, Query(ge=1)] = None) -> TranscriptOut:
+def get_transcript(run_id: str, conn: Db, patch: Annotated[int | None, Query(ge=1, le=10_000)] = None) -> TranscriptOut:
     found = store.get_transcript(conn, known_run(conn, run_id), patch)
     if found is None:
         raise errors.not_found("this run has no Witness transcript" + ("" if patch is None else f" for patch {patch}"))
@@ -346,6 +367,19 @@ def benchmark(ctx: Ctx) -> JSONResponse:
         raise RuntimeError(f"scorecard.json does not match the contract: {str(exc)[:300]}") from exc
 
 
+root = APIRouter()
+
+
+@root.get("/", include_in_schema=False)
+def api_root(request: Request, ctx: Ctx) -> Response:
+    """A browser that lands on the API is sent to the console; a client asking for JSON gets a map instead."""
+    console = ctx.settings.web_origin
+    if "text/html" in request.headers.get("accept", ""):
+        return RedirectResponse(console, status_code=307)
+    return JSONResponse({"service": "WARDEN API", "version": _version(), "console": console,
+                         "health": "/api/health", "docs": "/docs"})
+
+
 def create_app(settings: Settings | None = None, *, kernels: KernelSource | None = None,
                trust_root: TrustRoot | None = None) -> FastAPI:
     """Build the app. ``settings`` defaults to the environment; ``kernels`` and ``trust_root`` are test seams."""
@@ -376,9 +410,11 @@ def create_app(settings: Settings | None = None, *, kernels: KernelSource | None
     app = FastAPI(title="WARDEN", version="1.0.0", lifespan=lifespan)
     app.state.ctx = ctx
     errors.install(app)
+    app.add_middleware(errors.BodyLimitMiddleware, max_bytes=errors.MAX_BODY_BYTES)
     app.add_middleware(CORSMiddleware, allow_origins=[resolved.web_origin], allow_methods=["GET", "POST", "OPTIONS"],
                        allow_headers=["*"])
     app.include_router(router)
+    app.include_router(root)
     return app
 
 

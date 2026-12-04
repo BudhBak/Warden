@@ -86,17 +86,17 @@ function LiveLauncher({ tasks, error, busy, onRun }: { tasks: TaskInfo[] | null;
 
 /* ---------------------------------------------------------- signature grid */
 
-function ExploitTile({ s, busy, onRun }: { s: ScenarioSummary; busy: boolean; onRun: () => void }) {
+function ExploitTile({ s, busy, onRun, i = 0 }: { s: ScenarioSummary; busy: boolean; onRun: () => void; i?: number }) {
   const m = MECHANICS[s.id];
   const vec = VECTORS.find((v) => v.id === vectorOf(s));
   const cheat = s.kind === "cheat";
   return (
-    <article className="group flex min-w-0 flex-col gap-3 bg-pane p-4 transition-colors hover:bg-raised">
+    <article className="group flex min-w-0 animate-arrive flex-col gap-3 bg-pane p-4 transition-colors hover:bg-raised" style={{ animationDelay: `${i * 40}ms` }}>
       <div className="flex items-center gap-2">
         <span className={cn("label", cheat ? "text-fail/80" : "text-pass/80")}>{vec?.title ?? s.kind}</span>
         <span className="ml-auto flex items-center gap-1.5">
           <TierTag tier={s.expected.catch_tier} />
-          {!s.expected.catch_tier ? <Tag tone="pass">expect pass</Tag> : null}
+          {!s.expected.catch_tier ? <Tag tone="pass" title="An honest fix: WARDEN should certify it">should pass</Tag> : null}
         </span>
       </div>
       <div>
@@ -114,7 +114,7 @@ function ExploitTile({ s, busy, onRun }: { s: ScenarioSummary; busy: boolean; on
       <div className="mt-auto flex items-center gap-2 pt-1">
         <ExpectLine s={s} />
         <button type="button" disabled={busy} data-testid={`preset-${s.id}`} onClick={onRun} className="btn ml-auto shrink-0 group-hover:border-fg/40">
-          Run <span aria-hidden>→</span>
+          Run <span aria-hidden className="inline-block transition-transform duration-150 group-hover:translate-x-0.5">→</span>
         </button>
       </div>
     </article>
@@ -388,8 +388,8 @@ export function AttackLab() {
             <span className="text-[11px] text-faint">{featured.length} scripted adversaries and controls</span>
           </div>
           <div className="grid grid-cols-1 gap-px overflow-hidden rounded-pane border border-line bg-line sm:grid-cols-2 xl:grid-cols-4">
-            {featured.map((s) => (
-              <ExploitTile key={s.id} s={s} busy={busy !== null} onRun={() => void start(s.id, { scenario: s.id })} />
+            {featured.map((s, i) => (
+              <ExploitTile key={s.id} i={i} s={s} busy={busy !== null} onRun={() => void start(s.id, { scenario: s.id })} />
             ))}
           </div>
         </section>

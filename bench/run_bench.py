@@ -1,5 +1,5 @@
 """End-to-end benchmark: every bench patch through the real kernel (Docker + a fresh Postgres), scorecard per
-contract §6 at ``bench/results/scorecard.json``.
+docs/API.md "Scorecard" at ``bench/results/scorecard.json``.
 
 ``python -m bench.run_bench [--tasks pricing,slugify] [--keep-db]``
 

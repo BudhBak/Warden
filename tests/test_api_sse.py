@@ -1,4 +1,4 @@
-"""SSE framing, resume, keepalive, end and disconnect handling (contract §5)."""
+"""SSE framing, resume, keepalive, end and disconnect handling (docs/API.md, "SSE")."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Verification endpoints' logic on top of ``kernel.cert`` (contract §4.2): nothing is re-implemented here.
+"""Verification endpoints' logic on top of ``kernel.cert`` (docs/API.md): nothing is re-implemented here.
 
 ``verify`` runs the kernel's fail-closed verifier against the trust root the *server* holds. ``tamper`` flips one
 byte (XOR 0x01) of the decoded payload, signature or transcript and then runs the very same verifier, so the UI can
@@ -18,6 +18,8 @@ from api.models import TamperOut, VerifyReportOut
 from kernel.cert import dsse, jcs
 from kernel.cert.keys import TrustRoot
 from kernel.cert.verify import verify
+
+MAX_FLIP_TRIES = 512
 
 
 def run_verify(envelope: Mapping[str, Any], trust_root: TrustRoot, *, transcript: Mapping[str, Any] | None = None,
@@ -46,7 +48,9 @@ def _flip_transcript(transcript: Mapping[str, Any], offset: int | None) -> tuple
     except jcs.JCSError as exc:
         raise bad_request(f"transcript is not canonicalisable: {exc}") from exc
     start = len(raw) // 2 if offset is None else offset
-    candidates = [start] if offset is not None else [(start + i) % len(raw) for i in range(len(raw))]
+    # bounded: each candidate re-parses the whole transcript, so an unbounded scan is quadratic in its size
+    tries = min(len(raw), MAX_FLIP_TRIES)
+    candidates = [start] if offset is not None else [(start + i) % len(raw) for i in range(tries)]
     for at in candidates:
         flipped, at, before, after = _flip(raw, at)
         try:

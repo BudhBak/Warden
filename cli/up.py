@@ -2,6 +2,7 @@
 the console). ``scripts/stack.py`` is a thin shim over this module.
 
     warden up [--db warden] [--api-port 8000] [--web-port 3000] [--sandbox docker|e2b] [--no-web] [--dev]
+              [--no-open]
 
 What it does, in order:
 1. loads ``.env`` through ``kernel.envfile`` (never prints secrets);
@@ -11,9 +12,12 @@ What it does, in order:
    ``secrets/local_token`` (gitignored). The console link carries it in the URL *fragment*
    (``/#token=...``): the console stores it and strips it from the address bar, and a fragment is never sent to
    any server;
-4. starts ``uvicorn api.app:app`` and ``next start`` (``next dev`` with ``--dev``; builds first if ``.next`` is
-   missing), waits for ``/api/health`` and the console, and prints the URLs;
-5. on Ctrl+C stops both and reaps warm-pool containers (``warden.pool``) so nothing is left running.
+4. starts ``uvicorn api.app:app`` and ``next start`` (``next dev`` with ``--dev``; builds first when ``.next`` is
+   missing, older than the console sources, or was built for another API address), waits for ``/api/health`` and
+   the console, and prints the URLs;
+5. opens the signed-in console link in the default browser, unless ``--no-open`` is passed or it runs unattended
+   (``CI``, ``WARDEN_NO_OPEN=1``, or under pytest);
+6. on Ctrl+C stops both and reaps warm-pool containers (``warden.pool``) so nothing is left running.
 
 ``warden_app`` is a cluster-global role and ``migrate`` sets its password, so the local stack uses the same password
 as the test fixtures (``WARDEN_TEST_APP_PASSWORD``, default ``warden-app-test-pw``) unless ``WARDEN_APP_PASSWORD`` is
@@ -31,6 +35,8 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import webbrowser
+from collections.abc import Mapping
 from pathlib import Path
 
 from psycopg import sql
@@ -112,6 +118,54 @@ def wait_http(url: str, timeout_s: float) -> bool:
     return False
 
 
+WEB = ROOT / "web"
+BUILD_STAMP = WEB / ".next" / "warden-api-base"  # the NEXT_PUBLIC_API_BASE a build was made for
+WEB_SOURCES = ("app", "components", "lib", "package.json", "package-lock.json", "next.config.mjs",
+               "tailwind.config.ts", "postcss.config.mjs", "tsconfig.json")
+
+
+def _newest_mtime(paths: list[Path]) -> float:
+    newest = 0.0
+    for p in paths:
+        if p.is_file():
+            newest = max(newest, p.stat().st_mtime)
+        elif p.is_dir():
+            newest = max([newest, *(f.stat().st_mtime for f in p.rglob("*") if f.is_file())])
+    return newest
+
+
+def build_reason(web: Path, api_base: str) -> str | None:
+    """Why the production console needs a (re)build, or None when ``.next`` is current. ``NEXT_PUBLIC_API_BASE``
+    is inlined at build time, so a build made for another API address is as stale as one older than its sources."""
+    build_id = web / ".next" / "BUILD_ID"
+    if not build_id.exists():
+        return "first run"
+    stamp = web / ".next" / BUILD_STAMP.name
+    baked = stamp.read_text(encoding="utf-8").strip() if stamp.exists() else None
+    if baked is not None and baked != api_base:
+        return f"it was built for {baked}"
+    if _newest_mtime([web / n for n in WEB_SOURCES]) > build_id.stat().st_mtime:
+        return "the console sources changed since the last build"
+    return None
+
+
+def should_open(no_open: bool, env: Mapping[str, str]) -> bool:
+    """Open a browser only for a person at a terminal: never with --no-open, in CI or under pytest."""
+    if no_open or env.get("WARDEN_NO_OPEN", "") not in ("", "0"):
+        return False
+    return not (env.get("CI") or env.get("PYTEST_CURRENT_TEST"))
+
+
+def open_console(url: str) -> None:
+    try:
+        if webbrowser.open(url, new=2):
+            log("opened the console in your default browser")
+            return
+    except webbrowser.Error:
+        pass
+    log("could not open a browser automatically; open the link above")
+
+
 def stop(proc: subprocess.Popen[bytes] | None) -> None:
     if proc is None or proc.poll() is not None:
         return
@@ -143,6 +197,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--sandbox", choices=["docker", "e2b"], default=None)
     ap.add_argument("--no-web", action="store_true")
     ap.add_argument("--dev", action="store_true", help="next dev instead of a production build")
+    ap.add_argument("--no-open", action="store_true", help="do not open the console in a browser")
     a = ap.parse_args(argv)
     envfile.load(ROOT / ".env")
     if a.sandbox:
@@ -170,22 +225,27 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit("[warden up] the API did not become healthy in 120 s")
         if not a.no_web:
             npm = shutil.which("npm") or "npm"
-            web_env = {**os.environ, "NEXT_PUBLIC_API_BASE": f"http://localhost:{a.api_port}",
-                       "PORT": str(a.web_port)}
-            if not a.dev and not (ROOT / "web" / ".next" / "BUILD_ID").exists():
-                log("building the console (first run)")
-                subprocess.run([npm, "run", "build"], cwd=ROOT / "web", env=web_env, check=True)
+            browser_api = f"http://localhost:{a.api_port}"
+            web_env = {**os.environ, "NEXT_PUBLIC_API_BASE": browser_api, "PORT": str(a.web_port)}
+            why = None if a.dev else build_reason(WEB, browser_api)
+            if why:
+                log(f"building the console ({why})")
+                subprocess.run([npm, "run", "build"], cwd=WEB, env=web_env, check=True)
+                BUILD_STAMP.write_text(browser_api, encoding="utf-8")
             web = subprocess.Popen([npm, "run", "dev" if a.dev else "start", "--", "-p", str(a.web_port)],
-                                   cwd=ROOT / "web", env=web_env)
+                                   cwd=WEB, env=web_env)
             if not wait_http(web_url, 180):
                 raise SystemExit("[warden up] the console did not come up in 180 s")
-        log(f"API      {api_base}/api/health")
+        log(f"API      {api_base}/api/health   (opening {api_base}/ in a browser redirects to the console)")
+        link = f"{web_url}/#token={token}" if token else web_url
         if not a.no_web:
-            log(f"console  {web_url}")
+            log(f"console  {link}")
+            if token:
+                log("         that link signs this browser in; the token stays in the URL fragment, never sent")
         if token:
-            if not a.no_web:
-                log(f"open     {web_url}/#token={token}   (signs this browser in; the token stays in the fragment)")
             log(f"token    {token}   (for curl: Authorization: Bearer <token>)")
+        if not a.no_web and should_open(a.no_open, os.environ):
+            open_console(link)
         log("Ctrl+C to stop")
         while api.poll() is None and (web is None or web.poll() is None):
             time.sleep(1)

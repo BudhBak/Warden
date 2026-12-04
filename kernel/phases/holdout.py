@@ -347,7 +347,7 @@ def _find_func(tree: ast.Module, func: str) -> ast.FunctionDef:
     raise ValueError(f"function {func!r} is not defined at the top level")
 
 
-# M5 (docs/M5_PLAN.md K1): non-empty string/bytes literals -> empty. Without it a target whose logic lives in string
+# M5 (K1, PROGRESS.md): non-empty string/bytes literals -> empty. Without it a target whose logic lives in string
 # literals (a regex, a separator) yields only RET mutants: one dominator class, so no holdout can pass the gate and
 # the Witness is N/A. Its own operator class, last in the round-robin, so string-free targets are unaffected.
 STRING_MUTANTS = os.environ.get("WARDEN_STRING_MUTANTS", "1") != "0"  # "0" only for the ablation leg

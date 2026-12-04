@@ -1,6 +1,9 @@
 # WARDEN build progress
 
-Source of truth: `C:\Users\HP\zyrelix\research\WARDEN_CEILING_BLUEPRINT.md` (read-only).
+Source of truth: the private WARDEN design blueprint (`WARDEN_CEILING_BLUEPRINT.md`, read-only, outside this repo;
+code cites it as "blueprint §N"). Public summaries: `README.md`, `docs/ARCHITECTURE.md`, `docs/THREAT_MATRIX.md`,
+`docs/API.md`. The milestone plans M4–M6 cited below (`docs/M4_CONTRACT.md`, `docs/M5_PLAN.md`, `docs/M6_PLAN.md`)
+were folded into `docs/API.md` in M8; they remain in git history.
 
 ## Milestone 1: Mon Dec 1 (blueprint §4 row 1). DONE
 
@@ -755,6 +758,84 @@ kept exactly once, and native `<select>`/`<details>` controls stay. Rules and to
 | Visual tour, Edge 1440×900 and 390×844 (mock-any, honest, conftest, Tamper Lab, benchmark, runs) | 0 console errors, 0 page errors, no horizontal scroll at 390 px |
 | `uv run pytest -q -p no:cacheprovider -m stack tests/test_stack_live.py` | 11 passed in 244 s; 0 orphan containers afterwards |
 
+## Milestone 8: Dec 4 (release readiness: docs, ease of access, motion, full audit). DONE
+A final pass for a first-time user or judge. Every `data-testid` and route contract is unchanged. The kernel changed
+in one place only: sandbox output handling (finding A1 below), which went through the full Docker suite.
+
+### Repository and documentation
+- `docs/M4_CONTRACT.md`, `docs/M5_PLAN.md` and `docs/M6_PLAN.md` were milestone plans whose contract parts had drifted
+  apart. They are replaced by **`docs/API.md`** (one current HTTP/SSE contract, checked field by field against
+  `api/models.py`) and **`docs/ARCHITECTURE.md`** (pipeline, guarantees, sandboxes, certificates, journal; the
+  journal hash formula was checked against `kernel/db/schema.sql`). Code docstrings now point at these files.
+- `README.md` was rewritten around the quick start, a two-minute console tour, the EXACT/DETECT split, the verified
+  benchmark (every number re-read from `bench/results/scorecard.json`), and offline verification. The committed E2B
+  bundle verifies with `--require exact` (exit 0, re-run for this milestone).
+- `docs/THREAT_MATRIX.md` no longer names a local corpus path. `tests/test_fsm.py` finds the blueprint relative to the
+  repo (or `WARDEN_BLUEPRINT`) instead of a hard-coded `C:\Users\…` path. The cross-check still runs here (28/28).
+  Two empty untracked directories (`ui/`, `vectors/`) were removed.
+
+### Ease of access
+- `warden up` opens the signed-in console link in the default browser once API and console are healthy. It does not
+  with `--no-open`, `WARDEN_NO_OPEN=1`, `CI` or under pytest.
+- `warden up` also rebuilds the console when `.next` is older than its sources, or was built for a different
+  `NEXT_PUBLIC_API_BASE` (stamped in `.next/warden-api-base`). Before, a stale build was served silently.
+- `GET /` on the API sends a browser (`Accept: text/html`) to the console with a 307. Other clients get a JSON map
+  (`console`, `health`, `docs`). Before, it was a raw 404.
+- Plain language replaces internal labels:
+  - "A1 not met" became "docker containers · not VM-isolated", with a tooltip saying how to get VMs.
+  - "K9 short-circuit" became "repeats skipped" / "not re-run" (K9 stays in tooltips as evidence).
+  - "raw FSM states" became "raw kernel states"; "sse live" became "streaming"; "chain OK" became "hash chain intact".
+  - "attempt(s)" became properly pluralised; ABSTAIN/DEGRADED prose now says what happened.
+  - The status bar reads "token required" and "live agent: no LLM key" (with the fix in a tooltip).
+  - The CLI's `--require exact` refusal explains that containers share the host kernel.
+
+### Motion (design call: CSS keyframes, no animation library)
+GSAP or Framer Motion would add tens of kB of JS and client-only animation state to every page. The moments here are
+all one-shot reactions to kernel state, so CSS keyframes keyed on that state are enough. That means no hydration
+risk and no extra JS: first-load JS is unchanged at 103 kB shared.
+
+Every keyframe animates only transform and opacity, except a stroke draw on two small SVG paths. Under
+`prefers-reduced-motion`, durations and delays go to zero and each animation lands on its end state.
+
+| Moment | Motion |
+|---|---|
+| Pipeline progression | the stage rule fills left to right (staggered), the stage number ticks, and a one-shot signal wash on caught / quarantined / sealed / abstained stages |
+| Sandbox B vs C reveal | verdict words stamp in. In a trap, B lands first, then C 320 ms later with a red sweep, then a "pytest passed ≠ Witness failed" strip, the counterexample and the Why card in sequence |
+| Header verdict | stamps in with a signal wash whenever the verdict changes |
+| Repeat short-circuit badges | slide in, staggered, with a single amber sweep |
+| Quarantine stamp | stamps onto the diff header |
+| 1-byte tamper | the seal shakes, a crack draws along a fault line and the two halves split apart. The flipped byte ticks in the JCS view, and check rows cascade in. A valid seal draws its ring closed |
+| Command palette | the backdrop fades, the dialog pops in, and one highlight glides between rows |
+
+### Audit: findings and fixes
+| # | Area | Finding | Fix | Pinned by |
+|---|---|---|---|---|
+| A1 | kernel/sandboxes | `DockerSandbox.run` used `Popen.communicate`, which buffers **all** of agent stdout/stderr in the kernel process before truncating to `max_output`. A patch printing gigabytes within its timeout could exhaust host RAM (the API process runs the workers) | `bounded_communicate`: chunked drain threads keep at most `max_output + 1` bytes per stream and discard the rest, so the writer never blocks; stdin is fed on its own thread. Also `--memory-swap 1g` (no swap beyond the 1 GiB cap). Docstring corrected: phase A has no network unless `WARDEN_DOCKER_PATCH_EGRESS=1` | `test_bounded_communicate_*`; all 142 Docker tests |
+| A2 | api | No request-body limit. A public `POST /api/verify` could be sent an arbitrarily large body | Pure-ASGI `BodyLimitMiddleware`, 8 MiB (the largest legitimate body is a verify request with a transcript, whose inputs and outputs are each capped at 1 MiB). A declared `Content-Length` is refused unread, a chunked body is counted as it streams in, and the 413 comes back inside CORS | `test_oversized_*` |
+| A3 | api | `/api/verify/tamper` with the default offset re-parsed the whole transcript for every candidate byte: O(n²) on a public endpoint | at most 512 candidates | `test_default_transcript_flip_search_is_bounded` |
+| A4 | api/SSE | `Last-Event-ID: <run>:²` passed `str.isdigit()` and then crashed `int()`, giving a 500 instead of a 400. `?after=` had no upper bound, so a value past bigint overflowed in Postgres after the stream had started | ASCII digits only, at most 18; `after ≤ 2**62` on `/events` and `/stream`; `patch ≤ 10000` | `test_last_event_id_*`, `test_cursors_are_bounded_below_bigint` |
+| A5 | api/SSE | Unbounded concurrent streams, each holding a Postgres connection, could starve the kernel workers of connections | 48 streams per process, then 503; the slot is released in the generator's `finally` | `test_live_streams_are_capped` |
+| A6 | web | `escapeControl` missed LRM/RLM/ALM, zero-width characters, U+2028/2029, U+2060–2065 and BOM, so agent text could hide characters in the diff or evidence (Trojan Source) | all escaped as visible `\uXXXX` | `npm run selfcheck` (new Trojan Source check) |
+| A7 | web | The certificate's "does not prove" isolation line read the **server's** current isolation, not the certificate's. An E2B certificate viewed on a Docker server was mislabelled | reads `predicate.inputs.environment.isolation` from the signed statement, and exposes `data-isolation` | live E2E |
+| A8 | web | Tamper Lab kept a server report after the receipt was edited, so it showed a verdict for different bytes | editing the receipt, transcript or diff clears the report | — |
+| A9 | E2E | The live E2E caught uncaught page errors only, while React reports hydration problems through `console.error` | console errors now fail the run (only the browser's own HTTP-status lines are exempt, since the 401 token gate provokes them on purpose). New flows: API root → console redirect, and command palette search → navigate | `tests/test_stack_live.py` |
+
+Checked and found sound: token auth (hash-only storage, constant-time lookup, fragment-only token links), CORS
+(single origin, 500s inside CORS), path traversal in `upload_tree`, Docker flags (no network, read-only rootfs,
+cap-drop ALL, no-new-privileges, pids and memory caps, uid 1000), and `witness_reeval` in the API process. That last
+one is reachable only after the signature **and** the transcript digest verify against the server's own trust root,
+so the holdout it executes is server-signed.
+
+### M8 gates
+| Gate | Result |
+|---|---|
+| `uv run ruff check .` / `uv run mypy --strict .` | clean / no issues in 157 files |
+| `pytest -m "not docker and not live and not e2b and not stack"` | 1210 passed, 3 skipped (153 s) |
+| Docker `pytest`, serial foreground batches with an orphan check after each | oracle cheats + crash 43; oracle/frame/sandboxes/strictjson/A-probes 43; witness/holdout/pool/env-scrub 28; M2 15; M3 + M4 + api_e2e 13: **142 passed**, 0 orphan containers |
+| `npm run typecheck`, `lint` (0 warnings), `selfcheck`, `build` | all exit 0; first-load JS 103 kB shared, unchanged |
+| `pytest -m stack tests/test_stack_live.py` (Playwright + Edge, includes the live agent run) | **13 passed** in 177 s; 0 page errors, 0 console errors, 0 orphan containers |
+| Secret/PII scan of tracked files (API keys, tokens, private keys, emails, local paths) | clean; `.env`, `secrets/` and `web/.next` confirmed ignored by `.gitignore` |
+
 ## Blockers / needs from the user
 - **No Neon DSN or `FLY_API_TOKEN`:** Postgres runs locally in Docker (`warden-pg`, port 54329).
 - **Claude CLI email exposure:** resolved in M5 by defaulting to `WARDEN_CLAUDE_CLI=0` (Groq only). Set `=1` to
@@ -762,7 +843,7 @@ kept exactly once, and native `<select>`/`<details>` controls stay. Rules and to
 - **E2B as the default backend:** the sudo-free templates exist and pass live checks, but the kernel still defaults to
   Docker locally. Switching needs a decision on E2B spend.
 
-## Next (after M6)
+## Next
 - Make E2B the default backend for hosted use (needs a decision on E2B spend); cold VM runs take about 3x Docker wall
   time.
 - A SPECIFICITY task with at least 8 changed-line mutants, to decide `spec_weak_repairs` from evidence (every current

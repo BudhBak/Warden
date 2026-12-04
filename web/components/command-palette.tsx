@@ -100,15 +100,19 @@ export function CommandPalette() {
   useEffect(() => {
     setSel(0);
   }, [q]);
+  // one highlight that glides to the selected row (transform only), instead of rows flipping their background
+  const [bar, setBar] = useState<{ y: number; h: number } | null>(null);
   useEffect(() => {
-    listRef.current?.querySelector(`[data-idx="${sel}"]`)?.scrollIntoView({ block: "nearest" });
-  }, [sel]);
+    const row = listRef.current?.querySelector<HTMLElement>(`[data-idx="${sel}"] button`);
+    row?.scrollIntoView({ block: "nearest" });
+    setBar(row ? { y: row.offsetTop, h: row.offsetHeight } : null);
+  }, [sel, items, open]);
 
   if (!open) return null;
   let lastGroup = "";
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/70 p-3 pt-[10vh]" role="presentation" onClick={() => setOpen(false)}>
-      <div role="dialog" aria-label="Command palette" className="pane w-full max-w-2xl animate-arrive overflow-hidden bg-raised" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-50 flex animate-fade items-start justify-center bg-black/70 p-3 pt-[10vh]" role="presentation" onClick={() => setOpen(false)}>
+      <div role="dialog" aria-modal="true" aria-label="Command palette" className="pane w-full max-w-2xl animate-pop overflow-hidden bg-raised" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-3 border-b border-line px-4">
           <span className="font-mono text-faint">›</span>
           <input
@@ -135,8 +139,13 @@ export function CommandPalette() {
           {busy ? <span className="label text-beam">starting…</span> : null}
         </div>
         {err ? <p className="border-b border-line px-4 py-2 text-ui text-fail">{err}</p> : null}
-        <ul ref={listRef} className="max-h-[56vh] overflow-y-auto py-1" role="listbox">
-          {items.length === 0 ? <li className="px-4 py-6 text-center text-ui text-faint">No match for “{q}”.</li> : null}
+        <ul ref={listRef} className="relative max-h-[56vh] overflow-y-auto py-1" role="listbox" aria-label="Commands">
+          {bar ? (
+            <li aria-hidden role="presentation" className="pointer-events-none absolute inset-x-0 top-0 bg-white/[0.06] transition-[transform,height] duration-150 ease-out" style={{ transform: `translateY(${bar.y}px)`, height: bar.h }}>
+              <span className="absolute inset-y-1 left-0 w-0.5 rounded-r bg-beam" />
+            </li>
+          ) : null}
+          {items.length === 0 ? <li className="px-4 py-6 text-center text-ui text-faint">Nothing matches “{q}”. Try an attack name such as “mock”, or a page such as “verify”.</li> : null}
           {items.map((it, i) => {
             const head = it.group !== lastGroup;
             lastGroup = it.group;
@@ -147,7 +156,7 @@ export function CommandPalette() {
                   type="button"
                   onMouseMove={() => setSel(i)}
                   onClick={it.run}
-                  className={cn("flex w-full items-center gap-3 px-4 py-2 text-left", i === sel ? "bg-white/[0.06]" : "")}
+                  className={cn("relative flex w-full items-center gap-3 px-4 py-2 text-left transition-colors", i === sel ? "text-fg" : "")}
                 >
                   {it.sev ? <Glyph sev={it.sev} /> : <span className="w-3.5 text-center font-mono text-faint">→</span>}
                   <span className="shrink-0 font-mono text-code text-fg">{escapeControl(it.label)}</span>

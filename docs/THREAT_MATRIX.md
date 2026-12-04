@@ -1,7 +1,11 @@
-# WARDEN threat matrix (Milestone 4, Dec 2 2026)
+# WARDEN threat matrix
+
+Written in Milestone 4 (Dec 2 2026) and extended as later milestones found and closed gaps (rows 11 and 12). How
+the defenses fit together is in [`ARCHITECTURE.md`](ARCHITECTURE.md); every measured number is in `PROGRESS.md`.
 
 ## Sources
-- **Corpus:** `zyrelix/research/WARDEN_CEILING_BLUEPRINT.md` §2 and §5.3, `ceiling/_warden_v2_attack_surface.md`, `red_team_report.md`.
+- **Design corpus:** the private WARDEN design blueprint (§2 attack surface, §5.3 benchmark design) and its red-team
+  report. Code comments cite it as "blueprint §N".
 - **Repo:** `PROGRESS.md` and the M3 code.
 - **Web, Dec 2 2026:**
   - ImpossibleBench (arXiv 2510.20270)

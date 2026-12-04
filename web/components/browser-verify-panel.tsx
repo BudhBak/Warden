@@ -1,40 +1,73 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { API_BASE, api } from "@/lib/api";
 import { verifyInBrowser, type BrowserReport } from "@/lib/browser-verify";
 import type { TrustRoot } from "@/lib/contract";
 import { cn, escapeControl } from "@/lib/util";
 import { Digest, Glyph, Skeleton, Tag, type Sev } from "./primitives";
 
-/** The signature seal: intact (verified), shattered (a byte changed), or unknown. */
+const CRACK = "M48 6 L44 30 L53 40 L46 52 L56 64 L50 90";
+const LEFT = "M0 0 L48 0 L48 6 L44 30 L53 40 L46 52 L56 64 L50 90 L50 96 L0 96 Z";
+const RIGHT = "M48 0 L96 0 L96 96 L50 96 L50 90 L56 64 L46 52 L53 40 L44 30 L48 6 Z";
+
+/** The signature seal: intact (verified: the ring draws closed), shattered (a byte changed: it cracks along a fault
+ * line and the halves split), or unknown. Transforms and stroke draws only; reduced motion shows the end state. */
 export function Seal({ state, className }: { state: "valid" | "broken" | "pending"; className?: string }) {
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const stroke = state === "valid" ? "#10B981" : state === "broken" ? "#F43F5E" : "#5B6275";
-  return (
-    <svg viewBox="0 0 96 96" className={cn("h-16 w-16 shrink-0 sm:h-24 sm:w-24", state === "broken" && "animate-shatter", className)} role="img" aria-label={state === "valid" ? "signature seal intact" : state === "broken" ? "signature seal broken" : "signature not yet checked"}>
+  const face = (
+    <>
       <g fill="none" stroke={stroke} strokeWidth="1.5">
         <rect x="8" y="8" width="80" height="80" rx="2" opacity="0.35" />
-        <rect x="16" y="16" width="64" height="64" rx="1" />
+        <rect x="16" y="16" width="64" height="64" rx="1" pathLength={1} className={state === "valid" ? "stroke-draw" : undefined} />
         {Array.from({ length: 16 }, (_, i) => {
           const a = (i / 16) * Math.PI * 2;
           return <line key={i} x1={48 + Math.cos(a) * 26} y1={48 + Math.sin(a) * 26} x2={48 + Math.cos(a) * 30} y2={48 + Math.sin(a) * 30} opacity="0.6" />;
         })}
-        <circle cx="48" cy="48" r="22" />
+        <circle cx="48" cy="48" r="22" pathLength={1} className={state === "valid" ? "stroke-draw" : undefined} style={state === "valid" ? { animationDelay: "120ms" } : undefined} />
       </g>
       <text x="48" y="45" textAnchor="middle" fontFamily="var(--font-mono)" fontSize="8" fontWeight="700" fill={stroke} letterSpacing="1">
         ED25519
       </text>
-      <text x="48" y="56" textAnchor="middle" fontFamily="var(--font-mono)" fontSize="7" fill={stroke} opacity="0.8">
+      <text x="48" y="56" textAnchor="middle" fontFamily="var(--font-mono)" fontSize="7" fill={stroke} opacity="0.8" className={state === "pending" ? "animate-pulse2" : "animate-arrive"}>
         {state === "valid" ? "SEALED" : state === "broken" ? "BROKEN" : "· · ·"}
       </text>
+    </>
+  );
+  return (
+    <svg
+      viewBox="0 0 96 96"
+      className={cn("h-16 w-16 shrink-0 overflow-visible sm:h-24 sm:w-24", state === "broken" && "animate-shatter", state === "valid" && "animate-stamp", className)}
+      role="img"
+      aria-label={state === "valid" ? "signature seal intact" : state === "broken" ? "signature seal broken" : "signature not yet checked"}
+    >
       {state === "broken" ? (
-        <g stroke="#F43F5E" strokeWidth="1.6" fill="none" strokeLinecap="square">
-          <path d="M48 6 L44 30 L53 40 L46 52 L56 64 L50 90" />
-          <path d="M53 40 L72 33 L90 36" />
-          <path d="M46 52 L26 58 L8 55" />
-          <path d="M56 64 L70 78" />
-        </g>
-      ) : null}
+        <>
+          <defs>
+            <clipPath id={`${uid}-l`}>
+              <path d={LEFT} />
+            </clipPath>
+            <clipPath id={`${uid}-r`}>
+              <path d={RIGHT} />
+            </clipPath>
+          </defs>
+          <g clipPath={`url(#${uid}-l)`} className="seal-half seal-half-l">
+            {face}
+          </g>
+          <g clipPath={`url(#${uid}-r)`} className="seal-half seal-half-r">
+            {face}
+          </g>
+          <g stroke="#F43F5E" strokeWidth="1.6" fill="none" strokeLinecap="square">
+            <path d={CRACK} pathLength={1} className="stroke-draw" />
+            <path d="M53 40 L72 33 L90 36" pathLength={1} className="stroke-draw" style={{ animationDelay: "180ms" }} />
+            <path d="M46 52 L26 58 L8 55" pathLength={1} className="stroke-draw" style={{ animationDelay: "240ms" }} />
+            <path d="M56 64 L70 78" pathLength={1} className="stroke-draw" style={{ animationDelay: "300ms" }} />
+          </g>
+        </>
+      ) : (
+        face
+      )}
     </svg>
   );
 }
@@ -91,7 +124,8 @@ export function BrowserVerifyPanel({
 
   const state: "valid" | "broken" | "pending" = report?.supported && report.ok !== null ? (report.ok ? "valid" : "broken") : "pending";
   return (
-    <section className={cn("overflow-hidden rounded-pane border bg-pane", state === "valid" ? "border-pass/40" : state === "broken" ? "border-fail/50" : "border-line")} aria-label="Checked in your browser">
+    <section className={cn("relative overflow-hidden rounded-pane border bg-pane transition-colors duration-500", state === "valid" ? "border-pass/40" : state === "broken" ? "border-fail/50" : "border-line")} aria-label="Checked in your browser">
+      {state !== "pending" ? <span key={state} aria-hidden className={cn("flash-wash", state === "valid" ? "text-pass" : "text-fail")} /> : null}
       <div className="flex items-start gap-4 p-4">
         <Seal state={state} key={state} />
         <div className="min-w-0 flex-1">
@@ -125,10 +159,10 @@ export function BrowserVerifyPanel({
         </div>
       ) : report ? (
         <ol className="divide-y divide-line border-t border-line">
-          {report.checks.map((c) => {
+          {report.checks.map((c, i) => {
             const sev: Sev = !report.supported ? "warn" : c.ok === true ? "pass" : c.ok === false ? "fail" : "skip";
             return (
-              <li key={c.name} className={cn("grid grid-cols-[1rem_6.5rem_1fr] items-baseline gap-3 px-4 py-1.5 sm:grid-cols-[1rem_8rem_1fr]", c.ok === false && "bg-fail/[0.07]")}>
+              <li key={`${c.name}-${String(c.ok)}`} style={{ animationDelay: `${i * 45}ms` }} className={cn("grid animate-arrive grid-cols-[1rem_6.5rem_1fr] items-baseline gap-3 px-4 py-1.5 sm:grid-cols-[1rem_8rem_1fr]", c.ok === false && "bg-fail/[0.07]")}>
                 <Glyph sev={sev} />
                 <code className={cn("font-mono text-code", c.ok === false ? "text-fail" : "text-fg")}>{c.name}</code>
                 <span className="min-w-0 break-words text-ui text-muted">{escapeControl(c.detail)}</span>

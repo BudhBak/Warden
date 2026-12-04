@@ -1,4 +1,4 @@
-"""API bearer tokens for the WARDEN SaaS API (M5, docs/M5_PLAN.md §3.1).
+"""API bearer tokens for the WARDEN SaaS API (M5; docs/API.md, "Auth").
 
 A token is ``wdn_`` + 43 base64url characters (32 random bytes). Only ``sha256(token)`` is stored, so a database
 leak does not leak usable tokens. 32 random bytes need no slow KDF: there is nothing to brute-force.

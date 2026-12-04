@@ -227,9 +227,18 @@ function GatesTab({ gates, onRaw, focus }: { gates: GateView[]; onRaw: (title: s
 
 /* ------------------------------------------------------------ certificate */
 
-function ProvesPanel({ tierLine }: { tierLine: string | null }) {
-  const health = useAsync(() => api.health(), []);
-  const container = health.data?.isolation === "container";
+/** The isolation the certificate itself records (predicate.inputs.environment.isolation), not the server's. */
+function certIsolation(statement: unknown): string | null {
+  const pred = isRecord(statement) ? statement.predicate : null;
+  const inputs = isRecord(pred) ? pred.inputs : null;
+  const env = isRecord(inputs) ? inputs.environment : null;
+  return isRecord(env) && typeof env.isolation === "string" ? env.isolation : null;
+}
+
+function ProvesPanel({ tierLine, isolation }: { tierLine: string | null; isolation: string | null }) {
+  const health = useAsync(() => (isolation ? Promise.resolve(null) : api.health()), [isolation]);
+  const iso = isolation ?? health.data?.isolation ?? null;
+  const container = iso === "container";
   return (
     <div className="grid grid-cols-1 gap-px overflow-hidden rounded-tag border border-line bg-line md:grid-cols-2" data-testid="proves-panel">
       <div className="bg-pane p-4" data-testid="proves-list">
@@ -257,8 +266,15 @@ function ProvesPanel({ tierLine }: { tierLine: string | null }) {
         <ul className="mt-2 space-y-1.5 text-ui text-muted">
           <li>Semantic intent beyond what the holdout checks.</li>
           <li>Behaviour on inputs the Witness did not draw.</li>
-          <li className={container ? "text-warn" : undefined} data-testid="isolation-caveat">
-            VM isolation{container ? ": this server runs containers (isolation=container), so the A1 requirement is not met" : " (holds only while isolation is a Firecracker VM)"}.
+          <li className={container ? "text-warn" : undefined} data-testid="isolation-caveat" data-isolation={iso ?? "unknown"}>
+            {container ? (
+              <>
+                Hardware isolation. These sandboxes were Docker containers, which share the host kernel, so{" "}
+                <code className="font-mono text-code">warden verify --require exact</code> refuses this certificate. Run with E2B Firecracker VMs for that.
+              </>
+            ) : (
+              "Anything about isolation beyond the Firecracker VM boundary this certificate records."
+            )}
           </li>
         </ul>
       </div>
@@ -319,7 +335,7 @@ function CertTab({ runId, enabled, tierLine, terminal }: { runId: string; enable
           </span>
         </div>
       ) : null}
-      <ProvesPanel tierLine={tl} />
+      <ProvesPanel tierLine={tl} isolation={certIsolation(data.statement)} />
       <BrowserVerifyPanel envelope={data.envelope} patchDiff={bundle.data?.patch_diff ?? null} />
       <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
         <div>
