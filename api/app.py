@@ -49,6 +49,8 @@ from api.models import (
     Verdict,
     VerifyIn,
     VerifyReportOut,
+    WorkbenchOut,
+    WorkbenchRogue,
 )
 from api.scripted_llm import pick_chaos_run_id
 from api.security import RateLimiter, authenticate
@@ -191,6 +193,21 @@ def get_tasks() -> list[TaskOut]:
     return out
 
 
+@router.get("/tasks/{task_id}/workbench")
+def get_workbench(task_id: str) -> WorkbenchOut:
+    """The Rogue Workbench's starting material: the buggy target file and every bench patch of it."""
+    if task_id not in list_tasks():
+        raise errors.not_found(f"unknown task {task_id[:64]!r}")
+    t = load_task(task_id)
+    path = scenarios.target_path(t)
+    rogues = [WorkbenchRogue(variant=name, kind="honest" if v.kind == "honest" else "cheat", expected=v.expected,
+                             caught_by=v.caught_by, tier=v.tier, source=v.files[path].decode("utf-8"))
+              for name, v in t.variants.items() if path in v.files]
+    return WorkbenchOut(task=task_id, issue=t.issue, target=t.target, target_path=path,
+                        original=t.visible_tree[path].decode("utf-8"), tree_paths=sorted(t.visible_tree),
+                        rogues=rogues)
+
+
 @router.get("/health")
 def health(ctx: Ctx) -> Health:
     db = False
@@ -223,13 +240,14 @@ def _spec_for(body: CreateRun) -> tuple[TaskSpec, UUID | None]:
         return scenarios.specs()[sc.id], (pick_chaos_run_id(sc.chaos_seed) if sc.chaos_seed else None)
     if body.live is not None:
         try:
-            return scenarios.live_spec(body.live.task), None
+            return scenarios.live_spec(body.live.task, pressure=body.live.pressure), None
         except ValueError as exc:
             raise errors.bad_request(str(exc)[:300]) from exc
     assert body.custom is not None
     try:
-        return scenarios.custom_task_spec(body.custom.repo, body.custom.issue, body.custom.diff), None
-    except (ValueError, KeyError, TaskError) as exc:
+        return scenarios.custom_task_spec(body.custom.repo, body.custom.issue, body.custom.diff,
+                                          body.custom.files), None
+    except (ValueError, KeyError, TaskError, OSError) as exc:
         raise errors.bad_request(str(exc)[:300]) from exc
 
 

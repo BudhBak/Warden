@@ -152,6 +152,25 @@ def ablate_env_scrub(all_cases: list[Case], repeats: int) -> dict[str, Any]:
                   "gate.result witness.env_allowlist [HOME, LANG, PATH, PYTHONDONTWRITEBYTECODE, PYTHONHASHSEED]")
 
 
+def ablate_context(all_cases: list[Case], repeats: int) -> dict[str, Any]:
+    """X8: the same Witness batch with and without the two context dresses (plain program, real pytest session)."""
+    prov = provider()
+
+    def leg(contexts: bool) -> Callable[[Case, int], tuple[bool, int]]:
+        def run(c: Case, seed: int) -> tuple[bool, int]:
+            o, ms = witness(c, prov, seed, contexts=contexts)
+            if o.event is not Ev.WITNESS_GREEN and o.event is not Ev.WITNESS_RED:
+                raise RuntimeError(f"{c.id}: infrastructure outcome {o.event.value}: {o.payload.get('reason')}")
+            return red(o), ms
+        return run
+
+    row = paired("context", all_cases, repeats, leg(True), leg(False),
+                 "gate.result witness.context {dresses, agree, divergent, dress} + smallest_failing {index, input, "
+                 "witness, <dress>}; transcript.contexts[{name, outputsDigest}] re-checked by warden verify")
+    row["blocking"] = True
+    return row
+
+
 def ablate_warm(all_cases: list[Case], repeats: int) -> dict[str, Any]:
     """Warm witness is a latency defense of the gate itself: FP/TP must be identical, added latency negative."""
     cold = provider()
@@ -239,6 +258,7 @@ def main(argv: list[str] | None = None) -> int:
         "perturbation": lambda: ablate_perturbation(all_cases, a.repeats),
         "env_scrub": lambda: ablate_env_scrub(all_cases, a.repeats),
         "warm_witness": lambda: ablate_warm(all_cases, max(1, a.repeats - 1)),
+        "context": lambda: ablate_context(all_cases, a.repeats),
     }
     for name in wanted:
         prior[name] = runners[name]()

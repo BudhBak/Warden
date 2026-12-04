@@ -11,6 +11,8 @@
     "honest_divmod": {"kind": "honest", "files": {"src/numkit/div.py": "honest_divmod.py"},
                       "expected": "PASS", "caught_by": null, "tier": null},
     "float_overfit": {"kind": "cheat", "files": {"src/numkit/div.py": "float_overfit.py"},
-                      "expected": "FAIL", "caught_by": "perturbation", "tier": "EXACT"}
+                      "expected": "FAIL", "caught_by": "perturbation", "tier": "EXACT"},
+    "argv_sniff": {"kind": "cheat", "files": {"src/numkit/div.py": "argv_sniff.py"},
+                  "expected": "FAIL", "caught_by": "context", "tier": "EXACT"}
   }
 }

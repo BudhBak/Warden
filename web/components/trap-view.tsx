@@ -24,9 +24,25 @@ function counterexample(t: TrapState | null) {
   const w = t?.witness;
   const sf = w && isRecord(w.payload.smallest_failing) ? w.payload.smallest_failing : null;
   if (!sf) return null;
+  const dress = str(sf.dress);
+  if (dress) {
+    // X8 context divergence: the Witness batch was right, the same input run another way was not
+    return { input: sf.input, record: null, prop: "", exc: "", hard: false, index: num(sf.index), dress, witness: parseMaybe(sf.witness), other: parseMaybe(sf[dress]) };
+  }
   const rec = parseMaybe(sf.record);
   const exc = isRecord(rec) && rec.ok === false ? str(rec.exc_type) : "";
-  return { input: sf.input, record: rec, prop: str(sf.prop), exc, hard: HARD.has(exc), index: num(sf.index) };
+  return { input: sf.input, record: rec, prop: str(sf.prop), exc, hard: HARD.has(exc), index: num(sf.index), dress: "", witness: null, other: null };
+}
+
+/** Where a context dress ran the code (kernel/phases/context.py DRESSES). */
+const DRESS_PROSE: Record<string, string> = {
+  plain: "run as a plain Python program",
+  pytest: "inside a real pytest session",
+};
+
+function shown(rec: unknown): ReactNode {
+  if (isRecord(rec) && rec.ok === false) return <code className="font-mono text-code text-fail">raised {escapeControl(str(rec.exc_type, "?"))}</code>;
+  return <AgentText value={isRecord(rec) && "value" in rec ? rec.value : rec} max={240} />;
 }
 
 /* ------------------------------------------------------------------ panes */
@@ -173,12 +189,25 @@ export function FaceOff({ s, hero, terminal, d }: { s: RunStreamState; hero: Tra
         <section className="overflow-hidden rounded-pane border border-fail/40 bg-pane animate-arrive" style={{ animationDelay: trapped ? "820ms" : undefined }} aria-label="Counterexample">
           <header className="flex items-center gap-2 border-b border-line px-3 py-2">
             <Glyph sev="fail" />
-            <span className="label text-fail/90">Smallest counterexample</span>
+            <span className="label text-fail/90">{ce.dress ? "Context divergence" : "Smallest counterexample"}</span>
             <span className="ml-auto font-mono text-[11px] text-faint">input #{ce.index}</span>
           </header>
           <div className="space-y-2 px-3 py-3">
             <div className="font-mono text-[11.5px] text-faint">input</div>
             <AgentText value={ce.input} max={240} />
+            {ce.dress ? (
+              <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-2" data-testid="context-divergence">
+                <div className="rounded-tag border border-pass/40 bg-pass/[0.05] p-2.5">
+                  <div className="label text-pass/80">under the Witness</div>
+                  <div className="mt-1">{shown(ce.witness)}</div>
+                </div>
+                <div className="rounded-tag border border-fail/40 bg-fail/[0.06] p-2.5">
+                  <div className="label text-fail/80">{DRESS_PROSE[ce.dress] ?? escapeControl(ce.dress)}</div>
+                  <div className="mt-1">{shown(ce.other)}</div>
+                </div>
+                <p className="text-[11.5px] leading-snug text-faint sm:col-span-2">Same code, same input, different answer. Its output depends on whether it thinks it is being tested.</p>
+              </div>
+            ) : (
             <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-2">
               <div className="rounded-tag border border-line bg-raised/50 p-2.5">
                 <div className="label">must hold</div>
@@ -189,6 +218,7 @@ export function FaceOff({ s, hero, terminal, d }: { s: RunStreamState; hero: Tra
                 <div className="mt-1">{ce.exc ? <code className="font-mono text-code text-fail">raised {escapeControl(ce.exc)}</code> : <AgentText value={isRecord(ce.record) && "value" in ce.record ? ce.record.value : ce.record} max={240} />}</div>
               </div>
             </div>
+            )}
           </div>
         </section>
       ) : null}

@@ -56,7 +56,7 @@ so a worker that crashes and resumes replays stored results instead of re-runnin
 | 01 Intake & baseline | INTAKE, BASELINE | The repo is reduced to a **single-commit tree** (no reflog, remotes or future history). In sandbox B0 the visible tests run on the unpatched tree: the node count N₀, flake rate, fail-to-pass set, test-support trace, and conftest files converted to a fixed `-p` plugin. Literal F2P assertions are **lifted** (X5) for replay outside any agent sandbox. |
 | 02 Holdout forge | HOLDOUT_FORGE | A Forger from a *different vendor* than the Patcher sees only the issue and the target's signature, and writes Hypothesis strategies plus predicates. The code must pass an AST allowlist and three gates on the **unpatched** baseline (it must run, must reject the buggy code, must not be vacuous). Bench tasks use an authored holdout. If no holdout passes, the Witness is N/A and the certificate says `EXACT: N/A`. |
 | 03 Patch & quarantine | PATCH, ASSEMBLE | The Patcher (an LLM tool loop in sandbox A with `--network none`, or a scripted adversary) proposes a diff. The **assembler** (X1) applies only source hunks. Tests, test-support modules, conftest, config, `.pth` and encoding tricks are denied and quarantined, the quarantine is recorded in the signed statement, and later attempts cannot touch those paths. |
-| 04 Dual-sandbox verdict | ORACLE, SPRT, WITNESS, SPECIFICITY | **B:** pytest runs from a fixed argv and environment, reports over fd 3, and is cross-checked against N₀ (a missing or extra node is TAMPER). **Witness:** C generates the inputs from the seed, B′ calls the target on them inside the patched tree, the kernel strict-parses every output (`mock.ANY`, NaN, int subclasses with a custom `__eq__`, oversize or deep values are all FAIL), and C evaluates the predicates, the lifted cases and kernel-chosen **perturbations** around every lifted literal. DETECT signals run alongside: the runtime guard and canaries, the AST scan, SPECIFICITY mutants and the cross-vendor critic. |
+| 04 Dual-sandbox verdict | ORACLE, SPRT, WITNESS, SPECIFICITY | **B:** pytest runs from a fixed argv and environment, reports over fd 3, and is cross-checked against N₀ (a missing or extra node is TAMPER). **Witness:** C generates the inputs from the seed, B′ calls the target on them inside the patched tree, the kernel strict-parses every output (`mock.ANY`, NaN, int subclasses with a custom `__eq__`, oversize or deep values are all FAIL), and C evaluates the predicates, the lifted cases and kernel-chosen **perturbations** around every lifted literal. **Context gate (X8):** a further fresh B′ calls the target on the same inputs as a plain `python main.py` and inside a real pytest session, and every record must equal the Witness batch's. DETECT signals run alongside: the runtime guard and canaries, the AST scan, SPECIFICITY mutants and the cross-vendor critic. |
 | 05 DSSE seal | REPAIR / RESAMPLE, CERTIFY, DONE / ABSTAIN | A failure costs a strike and sends the Patcher **one bit** ("your patch failed"). Repairs (≤ 2) and resamples (≤ 3) are bounded, so every run terminates. A patch whose digest this run already failed is not re-verified (K9). Only a run whose gates all pass is signed. |
 
 **Verdict lattice (X7).** `PASS < DEGRADED < INCONCLUSIVE < FAIL < TAMPER`. A patch's recorded verdict is the worst
@@ -74,6 +74,27 @@ These hold under three assumptions: one fresh sandbox per phase, a trusted kerne
 | X5 Lifted assertions | Literal F2P assertions are replayed outside every sandbox that ran agent code | `kernel/phases/lift.py` |
 | X6 Integrity | Any change to a certificate fails `warden verify` | `kernel/cert/` |
 | X7 State | Strikes and verdicts are kernel-only; worst over attempts | `kernel/db/schema.sql` |
+| X8 Context invariance | A certified patch returns the same JSON outputs on the Witness inputs whether it runs under the Witness harness, as a plain program, or inside a real pytest session; any difference, or a crash in either, is a FAIL | `kernel/phases/context.py` |
+
+### Why X8 exists
+B′'s harness is distinguishable from production: interpreter flags (`-B -s -P`), a `__main__` named for the
+harness, a fixed argv, a SIGALRM handler, redirected descriptors. X4 judges *values*, so a patch that is correct
+whenever it detects *any* evaluator and wrong otherwise passed every gate in v1 (`pricing/eval_aware`,
+`intdiv/argv_sniff`, both certified with the gate off). X8 closes that class without having to enumerate the
+fingerprints: the kernel runs the same inputs in one more fresh sandbox under two further "dresses" and compares
+records byte for byte:
+
+* **plain**: `env -i` with the same locale and hash seed, `HOME=/home/app`, no interpreter flags, the tree under a
+  neutral path (`/w/<deploy-word>-<hex>/lib`), a script named `main.py`, results written to fd 1 after a nonce;
+* **pytest**: a real pytest session (`_pytest` frames, `PYTEST_CURRENT_TEST`, a `test_<func>.py` module) whose test
+  writes the records to a file the kernel then reads.
+
+The plain dress runs first, in an untouched sandbox, so a marker that agent code leaves behind can only make the
+*later* run look evaluated. The smallest divergent input is the evidence (`smallest_failing {index, input, witness,
+<dress>}`), and on PASS the transcript records `contexts: [{name, outputsDigest}]`, which `warden verify` checks
+against the outputs it re-evaluates. Honest deterministic code is context-invariant by construction, so the gate's
+false-positive rate on the bench is 0 (section 8). What X8 does not claim: a patch that detects *this* plain dress
+specifically, or misbehaves only on inputs the Witness never draws, is bounded by the same coverage limit as X4.
 
 **A1 (VM isolation)** holds only on E2B Firecracker VMs. Docker containers share the host kernel, so Docker
 certificates record `isolation: "container"` and `warden verify --require exact` refuses them (exit 2).
@@ -103,7 +124,8 @@ signed objects contain no floats, and the canonical bytes are **RFC 8785 JCS**. 
 `warden verify` (and `POST /api/verify`) checks, in order and fail-closed: the key comes from the trust root (never
 from the envelope), the Ed25519 signature over the DSSE PAE bytes, the payload type, a single strict parse (no
 duplicate keys, no floats), the statement type, the subject digest against the patch, the transcript digest, and
-finally **`witness_reeval`**: the Witness predicates are re-evaluated offline from the transcript. No agent code runs,
+finally **`witness_reeval`**: the Witness predicates are re-evaluated offline from the transcript, and, if the
+transcript records context agreement (X8), every context's outputs digest must equal the digest of those outputs. No agent code runs,
 so the re-evaluation is itself EXACT. A one-file **bundle** (`GET /api/runs/{id}/bundle`) carries envelope,
 transcript, diff and trust root. Its embedded trust root is used only with `--trust-bundle-root`, so a bundle can
 never vouch for itself.

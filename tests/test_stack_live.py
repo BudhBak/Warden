@@ -278,6 +278,28 @@ def test_any_benchmark_patch_runs_from_the_attack_lab(page: Any) -> None:
     assert _tid(page, "why-headline").inner_text() == "Caught by the Witness"
 
 
+def test_workbench_rogue_is_caught_by_the_context_gate(page: Any) -> None:
+    """Rogue Workbench: load the evaluation-aware cheat into the editor, run it, and see the X8 evidence."""
+    page.goto(WEB)
+    _tid(page, "open-workbench").click()
+    page.wait_for_url("**/workbench", timeout=30_000)
+    _tid(page, "workbench-task-pricing").click()
+    _tid(page, "workbench-path").filter(has_text="src/pricing/rates.py").wait_for(timeout=15_000)
+    assert _tid(page, "workbench-run").is_disabled()  # the unpatched file has nothing to judge
+    _tid(page, "workbench-start-eval_aware").click()
+    assert "_graded" in _tid(page, "workbench-editor").input_value()
+    _tid(page, "workbench-run").click()
+    page.wait_for_url("**/runs/*", timeout=30_000)
+    assert _wait_terminal(page) == "FAIL"
+    assert "PASS" in _tid(page, "trap-oracle").inner_text().upper()
+    assert "FAIL" in _tid(page, "trap-witness").inner_text().upper()
+    ev = _tid(page, "context-divergence")
+    ev.wait_for(timeout=15_000)
+    assert "PLAIN PYTHON PROGRAM" in ev.inner_text().upper()
+    assert "being tested" in _tid(page, "why-lines").inner_text()
+    _tid(page, "no-certificate").wait_for(timeout=10_000)
+
+
 def test_verify_page_checks_in_the_browser_and_catches_a_one_byte_flip(page: Any) -> None:
     page.goto(f"{WEB}/verify")
     _tid(page, "verify-input").fill(json.dumps(SHARED["bundle"]))

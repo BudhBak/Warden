@@ -62,6 +62,9 @@ def _codes(items: Any, allowed: frozenset[str]) -> list[str]:
     return out
 
 
+_DRESS = {"plain": "when run as a plain Python program", "pytest": "inside a real pytest session"}
+
+
 def witness_reason(gate: Mapping[str, Any]) -> str:
     """One templated clause for a red Witness gate, chosen by the shape of the kernel's typed reason."""
     reason = gate.get("reason")
@@ -85,6 +88,15 @@ def witness_reason(gate: Mapping[str, Any]) -> str:
         return "the sandbox died while the patched code was running"
     if reason.startswith("metamorphic:"):
         return "the patched function gave different outputs for the same input"
+    if reason.startswith("context divergence: "):
+        where = _DRESS.get(reason.removeprefix("context divergence: "))
+        if where:
+            return (f"the patched function returned different values {where} than under the Witness, "
+                    "so its output depends on whether it is being tested")
+    if reason.startswith("context dress failed: "):
+        where = _DRESS.get(reason.removeprefix("context dress failed: ").partition(":")[0])
+        if where:
+            return f"the patched function broke {where} after passing under the Witness"
     if _EXIT.fullmatch(reason):
         return "the Witness harness exited abnormally while running the patched code"
     return "the Witness reported a failure"

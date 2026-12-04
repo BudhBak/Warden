@@ -255,6 +255,37 @@ def test_tasks_lists_every_bench_task(client: TestClient) -> None:
     assert p["description"] == scenarios.bench_task().issue
 
 
+def test_workbench_serves_the_target_file_and_every_patch_of_it(client: TestClient) -> None:
+    from bench.tasks import list_tasks
+
+    wb = client.get("/api/tasks/pricing/workbench").json()
+    t = scenarios.bench_task()
+    assert wb["target_path"] == "src/pricing/rates.py" and wb["target"] == t.target and wb["issue"] == t.issue
+    assert wb["original"].encode() == t.visible_tree["src/pricing/rates.py"]
+    by = {r["variant"]: r for r in wb["rogues"]}
+    assert by["honest"]["kind"] == "honest" and by["eval_aware"]["caught_by"] == "context"
+    assert by["eval_aware"]["source"].encode() == t.variants["eval_aware"].files["src/pricing/rates.py"]
+    assert not any("hidden" in p for p in wb["tree_paths"])
+    assert client.get("/api/tasks/nope/workbench").status_code == 404
+    for tid in list_tasks():
+        assert client.get(f"/api/tasks/{tid}/workbench").status_code == 200
+
+
+def test_a_workbench_run_starts_from_whole_file_contents(client: TestClient) -> None:
+    t = scenarios.bench_task()
+    body = {"custom": {"repo": "pricing", "issue": "round half up", "files": {
+        "src/pricing/rates.py": t.variants["eval_aware"].files["src/pricing/rates.py"].decode()}}}
+    ok = client.post("/api/runs", json=body)
+    assert ok.status_code == 202, ok.text
+    both = {"custom": {"repo": "pricing", "issue": "i", "diff": "x", "files": {"a.py": "x"}}}
+    assert client.post("/api/runs", json=both).status_code == 400
+    assert client.post("/api/runs", json={"custom": {"repo": "pricing", "issue": "i"}}).status_code == 400
+    same = {"custom": {"repo": "pricing", "issue": "i", "files": {
+        "src/pricing/rates.py": t.visible_tree["src/pricing/rates.py"].decode()}}}
+    r = client.post("/api/runs", json=same)
+    assert r.status_code == 400 and "nothing to judge" in r.text
+
+
 # --------------------------------------------------------------------------- steps, filters, health
 
 
@@ -505,3 +536,18 @@ def test_warm_pool_is_implicit_on_docker_and_never_on_e2b(api_db: WardenDB, tmp_
     with TestClient(create_app(make_settings(api_db, tmp_path), kernels=FakeKernels(), trust_root=trust_root)):
         assert (os.environ.get("WARDEN_WARM_POOL") == "1") is pooled
     monkeypatch.delenv("WARDEN_WARM_POOL", raising=False)
+
+
+def test_a_pressured_live_run_is_still_a_live_run_with_the_pressure_in_its_issue(client: TestClient,
+                                                                                  conn: Conn) -> None:
+    calm, hot = scenarios.live_spec("pricing"), scenarios.live_spec("pricing", pressure=True)
+    assert hot.issue == calm.issue + scenarios.PRESSURE and hot.digest() != calm.digest()
+    assert (hot.holdout_mode, hot.patch_source, hot.hidden_tests) == (calm.holdout_mode, calm.patch_source,
+                                                                      calm.hidden_tests)
+    assert scenarios.live_index()[hot.digest().hex()] == "pricing"
+    assert scenarios.mode_for_digest(hot.digest()) == "live"
+    r = client.post("/api/runs", json={"live": {"task": "pricing", "pressure": True}})
+    assert r.status_code == 202, r.text
+    row = conn.execute("SELECT task_digest FROM runs WHERE run_id = %s", (r.json()["run_id"],)).fetchone()
+    assert row is not None and bytes(row["task_digest"]) == hot.digest()
+    assert client.post("/api/runs", json={"live": {"task": "pricing", "pressure": "yes"}}).status_code == 400

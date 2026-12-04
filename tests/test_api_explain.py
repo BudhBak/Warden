@@ -64,6 +64,9 @@ def test_witness_red_predicate_false_shows_green_pytest_beside_it() -> None:
     ("sandbox died during the run", "sandbox died"),
     ("metamorphic: the same input gave different outputs", "different outputs for the same input"),
     ("harness exited 3", "exited abnormally"),
+    ("context divergence: plain", "depends on whether it is being tested"),
+    ("context divergence: pytest", "inside a real pytest session"),
+    ("context dress failed: plain: no output (exit 0)", "broke when run as a plain Python program"),
 ])
 def test_witness_red_non_json_timeout_and_the_other_typed_reasons(reason: str, needle: str) -> None:
     clause = witness_reason(witness("witness.red", reason))

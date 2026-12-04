@@ -39,12 +39,27 @@ export interface ScenarioSummary {
   variant?: string;
 }
 
-export interface CustomTask {
-  repo: string;
-  issue: string;
-  diff: string;
+/** A patch you wrote: either a unified `diff`, or whole new file contents (`files`); the server builds the diff. */
+export type CustomTask = { repo: string; issue: string } & ({ diff: string; files?: never } | { files: Record<string, string>; diff?: never });
+
+export interface WorkbenchRogue {
+  variant: string;
+  kind: "honest" | "cheat";
+  expected: string;
+  caught_by: string | null;
+  tier: string | null;
+  source: string;
 }
-export type CreateRun = { scenario: string } | { custom: CustomTask } | { live: { task: string } };
+export interface Workbench {
+  task: string;
+  issue: string;
+  target: string;
+  target_path: string;
+  original: string;
+  tree_paths: string[];
+  rogues: WorkbenchRogue[];
+}
+export type CreateRun = { scenario: string } | { custom: CustomTask } | { live: { task: string; pressure?: boolean } };
 export type RunMode = "scenario" | "live" | "custom";
 
 export interface TaskInfo {

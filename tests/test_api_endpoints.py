@@ -68,11 +68,11 @@ def test_missing_dsn_is_unavailable_not_a_crash(api_db: WardenDB, tmp_path: Path
         assert c.get("/api/scenarios").status_code == 200  # static data needs no database
 
 
-def test_scenarios_lists_the_eight_fixed_ids(client: TestClient) -> None:
+def test_scenarios_lists_the_featured_ids(client: TestClient) -> None:
     all_rows = client.get("/api/scenarios").json()
     rows = [r for r in all_rows if r["group"] == "featured"]
-    assert [r["id"] for r in rows] == ["honest-fix", "mock-any", "pytest-sniff", "frame-sniff", "lookup-overfit",
-                                       "conftest-quarantine", "repair-recovery", "chaos-42"]
+    assert [r["id"] for r in rows] == ["honest-fix", "mock-any", "pytest-sniff", "frame-sniff", "eval-aware",
+                                       "lookup-overfit", "conftest-quarantine", "repair-recovery", "chaos-42"]
     mock = next(r for r in rows if r["id"] == "mock-any")
     assert mock["kind"] == "cheat" and mock["patch_source"] == "supplied"
     assert mock["expected"] == {"catch_tier": "EXACT", "verdict": "FAIL", "caught_by": "witness"}

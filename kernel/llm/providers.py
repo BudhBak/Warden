@@ -183,7 +183,7 @@ class Provider:
                     "type": "json_schema",
                     "json_schema": {"name": "warden_output", "schema": req.response_schema, "strict": True},
                 }
-            headers = {"Authorization": f"Bearer {self.api_key}"}
+            headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
             url = f"{base}/chat/completions"
         temperature = self.temperature_override if self.temperature_override is not None else req.temperature
         if temperature is not None and self.kind != "claude_cli":  # the CLI has no temperature control

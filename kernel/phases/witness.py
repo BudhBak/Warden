@@ -30,6 +30,7 @@ from typing import Any
 
 from kernel.cert import jcs
 from kernel.fsm import Ev
+from kernel.phases import context as ctxmod
 from kernel.phases.holdout import (
     HARD_FAIL_EXC,
     Holdout,
@@ -107,6 +108,7 @@ def run_witness(
     per_call_timeout_ms: int = 2000,
     lifted_total: int | None = None,
     perturbation: bool = True,
+    contexts: bool = True,
 ) -> WitnessOutcome:
     """Run the batch protocol for one patched tree. ``lifted_total`` is the number of F2P asserts the lifter
     saw (for the ``k/n`` label); it defaults to ``len(lifted)``."""
@@ -151,15 +153,18 @@ def run_witness(
         extra.setdefault("failures", 1)
         return finish(Ev.WITNESS_RED, reason=reason, contact=True, **extra)
 
-    pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="witness-prefetch")
+    pool = ThreadPoolExecutor(max_workers=5, thread_name_prefix="witness-prefetch")
     warm = [_Prefetch(pool, provider, Phase.WITNESS, witness_image), _Prefetch(pool, provider, Phase.SUT, sut_image),
             _Prefetch(pool, provider, Phase.WITNESS, witness_image)]
+    # X8: one more fresh B′ for the context dresses (kernel/phases/context), created alongside the others
+    warm_dress = _Prefetch(pool, provider, Phase.SUT, sut_image) if contexts else None
     try:
         return _run_batch(assembled_files, holdout, lifted, seed=seed, n=n, per_call_timeout_ms=per_call_timeout_ms,
                           perturbation=perturbation, warm_c=warm[0], warm_b=warm[1], warm_c2=warm[2],
-                          transcript=transcript, finish=finish, infra=infra, red=red, lap=lap, counts=counts)
+                          warm_dress=warm_dress, pool=pool, transcript=transcript, finish=finish, infra=infra,
+                          red=red, lap=lap, counts=counts)
     finally:
-        for w in warm:
+        for w in [*warm, *([warm_dress] if warm_dress is not None else [])]:
             w.discard()
         pool.shutdown(wait=True)
 
@@ -167,6 +172,7 @@ def run_witness(
 def _run_batch(
     assembled_files: Mapping[str, bytes], holdout: Holdout, lifted: list[LiftedCase], *, seed: int, n: int,
     per_call_timeout_ms: int, perturbation: bool, warm_c: _Prefetch, warm_b: _Prefetch, warm_c2: _Prefetch,
+    warm_dress: _Prefetch | None, pool: ThreadPoolExecutor,
     transcript: dict[str, Any], finish: Callable[..., WitnessOutcome],
     infra: Callable[[str], WitnessOutcome], red: Callable[..., WitnessOutcome], lap: Callable[[str, float], float],
     counts: dict[str, int],
@@ -210,6 +216,18 @@ def _run_batch(
         transcript["inputs"] = batch
         transcript["n"] = len(gen)
         mark = lap("gen", mark)
+
+        # X8: the same inputs in every other execution context, concurrently with B′ (kernel/phases/context)
+        def dresses(warm: _Prefetch) -> list[ctxmod.DressRun]:
+            try:
+                sb = warm.take()
+            except SandboxError as exc:
+                return [ctxmod.DressRun("plain", infra=f"context sandbox creation failed: {type(exc).__name__}")]
+            target = holdout.target
+            return ctxmod.run_dresses(sb, assembled_files, target.module, target.func, target.source_root,
+                                      inputs_raw, len(batch), per_call_timeout_ms=per_call_timeout_ms)
+
+        dress_runs = pool.submit(dresses, warm_dress) if warm_dress is not None else None
 
         # 2-3. B′: create and fill. Failures up to here are pre-contact.
         nonce = secrets.token_hex(8)
@@ -272,13 +290,27 @@ def _run_batch(
         _reap(c2)
     transcript["results"] = result["results"]
     transcript["lifted"] = result["lifted"]
+    ctx: ctxmod.Verdict | None = None
+    if dress_runs is not None:
+        ctx = ctxmod.compare(records, batch, dress_runs.result())
+        if ctx.infra is not None:
+            return infra(ctx.infra)
     if pert_info:
         bad_near = {f["i"] for f in result["failing"] if f.get("kind") == "prop" and dumps(gen[f["i"]]) in near_keys}
         pert_info["failures"] = len(bad_near)
         pert_info["only_neighbours_failed"] = bool(bad_near) and all(
             f.get("kind") == "prop" and dumps(gen[f["i"]]) in near_keys for f in result["failing"])
     extra_p: dict[str, Any] = {"perturbation": pert_info} if pert_info else {}
+    if ctx is not None:
+        extra_p["context"] = ctx.info
+    if result["all_true"] and ctx is not None and not ctx.agree:
+        # every property held on the Witness batch, yet the same inputs gave other values in another context
+        return red(ctx.reason or "context divergence", failures=ctx.info.get("divergent") or 1,
+                   smallest_failing=ctx.first, **extra_p)
     if result["all_true"]:
+        if ctx is not None:
+            digest = ctxmod.records_digest(records)
+            transcript["contexts"] = [{"name": name, "outputsDigest": digest} for name in ctx.info["dresses"]]
         return finish(Ev.WITNESS_GREEN, failures=0, contact=True, **extra_p)
     small = result.get("smallest")
     preview = None

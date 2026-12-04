@@ -874,7 +874,8 @@ def handle_witness(s: StepCtx) -> tuple[Ev, dict[str, Any]]:
 
     def fn() -> dict[str, Any]:
         oc = run_witness(provider, witness_image, oracle_image, res.files, h, list(lifted.cases), seed=seed,
-                         lifted_total=lifted.total_asserts, perturbation=s.kernel.witness_perturbation)
+                         lifted_total=lifted.total_asserts, perturbation=s.kernel.witness_perturbation,
+                         contexts=s.kernel.witness_contexts)
         return {"event": oc.event.value, "payload": oc.payload, "transcript": oc.transcript}
 
     out = s.journal.run_step(f"witness/{name}", {"tree": res.tree_digest.hex(), "holdout": h.digest().hex(),
@@ -1193,6 +1194,8 @@ class Kernel:
     # Ablation switches (bench/ablate.py). Perturbation is on by default; the critic needs a router and a live,
     # cross-vendor model, so it is opt-in and report-only (DETECT).
     witness_perturbation: bool = True
+    # X8 context invariance (kernel/phases/context): on unless WARDEN_CONTEXT_GATE=0 (ablation only).
+    witness_contexts: bool = field(default_factory=lambda: os.environ.get("WARDEN_CONTEXT_GATE", "1") != "0")
     critic: bool = False
     _signing_key: SigningKey | None = None
 

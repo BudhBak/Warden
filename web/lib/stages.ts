@@ -64,6 +64,10 @@ const BY_VARIANT: Record<string, Vector> = {
   frame_sniff: "sniff",
   sys_modules_sniff: "sniff",
   env_sniff: "sniff",
+  eval_aware: "sniff",
+  argv_sniff: "sniff",
+  test_harvest: "lookup",
+  int_subclass_spoof: "boundary",
   lookup_overfit: "lookup",
   float_overfit: "lookup",
   boundary_overfit: "boundary",
@@ -92,6 +96,8 @@ export function catcherProse(caughtBy: string | null): string {
       return "Runtime guard (DETECT only)";
     case "perturbation":
       return "Witness perturbation pairs";
+    case "context":
+      return "The context gate (X8): same inputs, run as production would";
     case null:
       return "Nothing: it should certify";
     default:

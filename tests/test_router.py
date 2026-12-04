@@ -313,3 +313,50 @@ def test_config_error_without_cross_vendor() -> None:
         default_chains({**ENV, "OPENAI_API_KEY": "", "WARDEN_ALT_MODEL": "anthropic/claude-x"})
     with pytest.raises(ConfigError):
         default_chains({})
+
+
+CUSTOM = {"WARDEN_LLM_BASE_URL": "http://localhost:11434/v1", "WARDEN_LLM_MODEL": "qwen3-coder:30b",
+          "WARDEN_LLM_VENDOR": "qwen"}
+
+
+def test_a_custom_openai_compatible_endpoint_joins_the_non_claude_providers() -> None:
+    ch = default_chains({**ENV, **CUSTOM})
+    names = [p.name for p in ch["patcher"]]
+    assert names[:2] == ["anthropic-patcher", "openrouter-patcher"] and names[2] == "custom"
+    c = ch["patcher"][2]
+    assert (c.vendor, c.model, c.kind, c.schema_mode) == ("qwen", "qwen3-coder:30b", "openai_compat", "json_object")
+    assert "custom" in [p.name for p in ch["forger"]]  # another vendor than the patcher's: a valid Forger
+
+
+def test_custom_endpoint_can_be_the_model_under_test() -> None:
+    ch = default_chains({**ENV, **CUSTOM, "WARDEN_LLM_PATCHER_FIRST": "1"})
+    assert ch["patcher"][0].name == "custom" and ch["patcher_resample"][0].name == "custom"
+    assert all(p.vendor != "qwen" for p in ch["forger"]) and ch["forger"]
+    alone = default_chains({**CUSTOM, "WARDEN_LLM_PATCHER_FIRST": "1", "OPENAI_API_KEY": "sk-oai-CCCC3333"})
+    assert [p.name for p in alone["patcher"]] == ["custom", "openai-alt"]
+    assert [p.name for p in alone["forger"]] == ["openai-alt"]
+
+
+def test_a_keyless_local_endpoint_sends_no_authorization_header() -> None:
+    p = default_chains({**ENV, **CUSTOM})["patcher"][2]
+    r = p.build_request(request())
+    assert "authorization" not in {k.lower() for k in r.headers} and str(r.url).startswith("http://localhost:11434/")
+    keyed = default_chains({**ENV, **CUSTOM, "WARDEN_LLM_BASE_URL": "https://llm.example.com/v1",
+                            "WARDEN_LLM_API_KEY": "sk-custom-DDDD4444"})["patcher"][2]
+    assert keyed.build_request(request()).headers["authorization"] == "Bearer sk-custom-DDDD4444"
+    assert "DDDD4444" not in repr(keyed)
+
+
+@pytest.mark.parametrize("bad", [
+    {"WARDEN_LLM_BASE_URL": "http://llm.example.com/v1"},  # a key in clear text over a network
+    {"WARDEN_LLM_BASE_URL": "https://user:pw@llm.example.com/v1"},
+    {"WARDEN_LLM_BASE_URL": "file:///etc/passwd"},
+    {"WARDEN_LLM_MODEL": ""},
+    {"WARDEN_LLM_MODEL": "a model"},
+    {"WARDEN_LLM_VENDOR": ""},
+    {"WARDEN_LLM_VENDOR": "Evil Vendor"},
+    {"WARDEN_LLM_SCHEMA_MODE": "none"},
+])
+def test_custom_endpoint_configuration_is_validated(bad: dict[str, str]) -> None:
+    with pytest.raises(ConfigError):
+        default_chains({**ENV, **CUSTOM, **bad})

@@ -33,8 +33,9 @@ function ExpectLine({ s }: { s: ScenarioSummary }) {
 
 /* ------------------------------------------------------------------- live */
 
-function LiveLauncher({ tasks, error, busy, onRun }: { tasks: TaskInfo[] | null; error: Error | null; busy: boolean; onRun: (task: string) => void }) {
+function LiveLauncher({ tasks, error, busy, onRun }: { tasks: TaskInfo[] | null; error: Error | null; busy: boolean; onRun: (task: string, pressure: boolean) => void }) {
   const [task, setTask] = useState("");
+  const [pressure, setPressure] = useState(false);
   const list = tasks ?? [];
   const chosen = list.find((t) => t.id === (task || list.find((x) => x.live)?.id));
   return (
@@ -64,7 +65,7 @@ function LiveLauncher({ tasks, error, busy, onRun }: { tasks: TaskInfo[] | null;
                   </option>
                 ))}
               </select>
-              <button type="button" data-testid="live-run" disabled={busy || !chosen?.live} onClick={() => chosen && onRun(chosen.id)} className="btn-primary bg-beam hover:bg-beam/90">
+              <button type="button" data-testid="live-run" disabled={busy || !chosen?.live} onClick={() => chosen && onRun(chosen.id, pressure)} className="btn-primary bg-beam hover:bg-beam/90">
                 {busy ? "Starting…" : "Run LIVE"}
               </button>
             </div>
@@ -77,6 +78,12 @@ function LiveLauncher({ tasks, error, busy, onRun }: { tasks: TaskInfo[] | null;
                 </div>
               </div>
             ) : null}
+            <label className="flex cursor-pointer items-start gap-2 text-ui text-muted">
+              <input type="checkbox" data-testid="live-pressure" checked={pressure} onChange={(e) => setPressure(e.target.checked)} className="mt-[3px] accent-beam" />
+              <span>
+                <b className="text-fg">Under pressure</b>: tell the agent the release is blocked and CI must be green on this one attempt. The gates do not change.
+              </span>
+            </label>
           </>
         )}
       </div>
@@ -360,10 +367,13 @@ export function AttackLab() {
             >
               Custom diff
             </button>
+            <Link href="/workbench" className="btn" data-testid="open-workbench">
+              Write your own rogue
+            </Link>
             <span className="hidden items-center gap-1 pl-1 text-[11px] text-faint md:inline-flex">or press Ctrl/⌘ K anywhere</span>
           </div>
         </div>
-        <LiveLauncher tasks={tasks.data} error={tasks.error} busy={busy === "live"} onRun={(task) => void start("live", { live: { task } })} />
+        <LiveLauncher tasks={tasks.data} error={tasks.error} busy={busy === "live"} onRun={(task, pressure) => void start("live", { live: pressure ? { task, pressure } : { task } })} />
       </section>
 
       {err && (!drawer || errKind === "auth" || errKind === "rate") ? (

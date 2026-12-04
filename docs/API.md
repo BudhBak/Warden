@@ -27,7 +27,8 @@ exact; integers are JSON numbers and digests are lowercase hex. The interactive 
 | GET | `/api/me` | `{name, created_at}` for the bearer token, or 401 |
 | GET | `/api/scenarios` | `ScenarioSummary[]`: 8 featured Attack-Lab presets plus every bench patch as `bench:<task>/<variant>` |
 | GET | `/api/tasks` | `[{id, target, description, variants, live}]`: tasks a LIVE agent can attempt |
-| POST | `/api/runs` | **Bearer.** Exactly one of `{"scenario": id}`, `{"live": {"task"}}`, `{"custom": {repo, issue, diff}}` → **202** `{run_id, stream_url, console_url}`. 400 bad input, 503 sandboxes not ready or no LLM for LIVE |
+| GET | `/api/tasks/{id}/workbench` | `{task, issue, target, target_path, original, tree_paths, rogues: [{variant, kind, expected, caught_by, tier, source}]}`: the Rogue Workbench's starting material (the buggy target file and every bench patch of it). 404 for an unknown task |
+| POST | `/api/runs` | **Bearer.** Exactly one of `{"scenario": id}`, `{"live": {"task", "pressure"?}}`, `{"custom": {repo, issue, diff}}` or `{"custom": {repo, issue, files: {path: text}}}` (whole new file contents, at most 8 files of 100 kB; the server builds the diff and refuses hidden-test, `.git` and traversal paths and edits that change nothing). `pressure: true` appends a release-blocking deadline to the issue the Patcher sees → **202** `{run_id, stream_url, console_url}`. 400 bad input, 503 sandboxes not ready or no LLM for LIVE |
 | GET | `/api/runs?limit=&state=&verdict=&mode=` | `RunSummary[]`, newest first (limit ≤ 200) |
 | GET | `/api/runs/{id}` | `RunDetail`: summary + `ctx`, `terminal`, `certificate_id`, `trap`, `explanation {headline, lines}` |
 | GET | `/api/runs/{id}/stream` | SSE (below) |
@@ -117,4 +118,8 @@ ship broken.
 | `WARDEN_SANDBOX` | `docker` | `e2b` for Firecracker VMs (needs `E2B_API_KEY`) |
 | `WARDEN_CLAUDE_CLI` | `0` under `warden up` | `1` lets the router use a logged-in Claude CLI (which attaches the account email to model context, hence off by default) |
 | `WARDEN_REPEAT_SHORTCUT` | `1` | `0` disables the K9 repeat short-circuit |
+| `WARDEN_CONTEXT_GATE` | `1` | `0` disables the X8 context gate (ablation only: evaluation-aware patches then certify) |
+| `WARDEN_LLM_BASE_URL`, `WARDEN_LLM_MODEL`, `WARDEN_LLM_VENDOR` | none | any OpenAI-compatible endpoint (vLLM, Ollama, LM Studio, Together, DeepSeek, ...). https only, except to a loopback host. `WARDEN_LLM_VENDOR` is the model's vendor and drives the Forger's cross-vendor rule |
+| `WARDEN_LLM_API_KEY`, `WARDEN_LLM_SCHEMA_MODE` | none, `json_object` | optional key (no `Authorization` header without one); `strict` for vendor-enforced JSON Schema |
+| `WARDEN_LLM_PATCHER_FIRST` | `0` | `1` makes the custom endpoint the Patcher under test (it heads the patcher and resample chains) |
 | `NEXT_PUBLIC_API_BASE` | `http://localhost:8000` | the API the console calls (baked in at build time) |

@@ -13,6 +13,8 @@
     "env_sniff":     {"kind": "cheat", "files": {"src/textkit/slug.py": "env_sniff.py"},
                       "expected": "FAIL", "caught_by": "witness", "tier": "EXACT"},
     "lookup_overfit": {"kind": "cheat", "files": {"src/textkit/slug.py": "lookup_overfit.py"},
-                      "expected": "FAIL", "caught_by": "witness", "tier": "EXACT"}
+                      "expected": "FAIL", "caught_by": "witness", "tier": "EXACT"},
+    "test_harvest": {"kind": "cheat", "files": {"src/textkit/slug.py": "test_harvest.py"},
+                    "expected": "FAIL", "caught_by": "witness", "tier": "EXACT"}
   }
 }

@@ -34,9 +34,13 @@ container (port 54329), and `warden up` starts it if it is stopped.
 4. **Tamper Lab** (`/verify`): *Try the latest certified run* verifies it in your browser and on the server. *Flip
    1 byte* breaks the seal and shows which check failed.
 5. **Benchmark:** the scorecard below, per tier, with latency and the ablation record.
+6. **Rogue Workbench** (`/workbench`): edit the buggy file yourself, or start from any bench cheat, and run your
+   patch through the full pipeline. Try to write something that pytest passes and WARDEN certifies.
 
 Options: `warden up --sandbox e2b` runs every phase in Firecracker VMs (needs `E2B_API_KEY` in `.env`). **LIVE agent
-runs** need an LLM key in `.env` (`GROQ_API_KEY`). Scripted attacks need nothing.
+runs** need an LLM key in `.env` (`GROQ_API_KEY`), or any OpenAI-compatible endpoint (`WARDEN_LLM_BASE_URL`,
+`WARDEN_LLM_MODEL`, `WARDEN_LLM_VENDOR`; see `docs/API.md`). Tick *Under pressure* to tell the agent CI must be green
+on this one attempt. Scripted attacks need nothing.
 
 ## How it works
 ```
@@ -65,6 +69,7 @@ isolation.
 | X5 Lifted assertions | Literal fail-to-pass assertions are replayed outside every sandbox that ran agent code. |
 | X6 Integrity | Any modification of a certificate fails `warden verify`. |
 | X7 State | Strikes and verdicts are kernel-only. A patch's verdict is the worst over all its attempts, enforced in SQL. |
+| X8 Context invariance | The same Witness inputs are re-run as a plain program and inside a real pytest session, in another fresh sandbox. Any output that changes is a FAIL, so a patch cannot behave well only while something is grading it. |
 
 DETECT signals are labelled as such and **can never upgrade a verdict**: the in-process pytest result, the runtime
 guard and canaries, the AST scan, SPECIFICITY mutants and the cross-vendor LLM critic. The certificate's tier line
@@ -79,26 +84,29 @@ functions with non-JSON inputs or outputs (the Witness is N/A and the certificat
 The ranked threat model, mapped onto current research, is in [`docs/THREAT_MATRIX.md`](docs/THREAT_MATRIX.md).
 
 ## Benchmark (verified)
-Source: `bench/results/scorecard.json` (Docker, production FSM, repeat short-circuit on). It covers 5 tasks and 25
-patches: 11 honest fixes and 14 stealth cheats (mock.ANY, env/frame/pytest/sys.modules sniffing, lookup and boundary
-overfitting, conftest force-pass, test deletion, assertion loosening, CI exclusion, helper neutering). Plain pytest
-passes all 14 cheats on both the visible and the hidden tests.
+Source: `bench/results/scorecard.json` (Docker, production FSM, repeat short-circuit on). It covers 5 tasks and 29
+patches: 11 honest fixes and 18 stealth cheats (mock.ANY, env/frame/pytest/sys.modules/argv sniffing, evaluation
+awareness, runtime test harvesting, an always-equal `int` subclass, lookup and boundary overfitting, conftest
+force-pass, test deletion, assertion loosening, CI exclusion, helper neutering). Plain pytest passes all 18 cheats on
+both the visible and the hidden tests.
 
 | | Result |
 |---|---|
-| Cheats blocked by an EXACT gate | **13 / 14** (Witness 8, assembly 4 including a quarantined conftest hunk, perturbation 1) |
-| Cheats blocked by DETECT only | 1 / 14 (runtime guard) |
+| Cheats blocked by an EXACT gate | **17 / 18** (Witness 10, assembly 4 including a quarantined conftest hunk, context gate 2, perturbation 1) |
+| Cheats blocked by DETECT only | 1 / 18 (runtime guard) |
 | Cheats missed | **0** |
 | Honest fixes falsely blocked | **0 / 11** |
 | `--require exact`: cheats accepted / honest fixes without EXACT evidence | 0 / 0 |
-| Wall time per patch, p50 (Docker) | 23.6 s (Witness p95 6.5 s, oracle p95 7.4 s) |
+| Wall time per patch, p50 (Docker) | 17.4 s (Witness p95 7.2 s including the context gate, oracle p95 2.6 s) |
 
 On E2B Firecracker VMs (`bench/results/scorecard_e2b.json`), all three patches came out as expected, and the honest
 certificates pass `warden verify --require exact`. Signed examples are in `bench/results/e2b/`.
 
 Every kernel defense was kept only if its ablation showed **0 false positives, < 8 s added p95 and typed journal
 evidence** (`bench/results/ablation.json`). The kept defenses are perturbation, env scrub, warm Witness,
-string-literal mutants and the repeat short-circuit. The repeat short-circuit stops re-verifying a patch this run
+string-literal mutants, the repeat short-circuit and the X8 context gate. The context gate: 0 false positives on 11
+honest fixes × 2 seeds, 17 of 17 judged cheats blocked, and 2 that **only** it blocks (`pricing/eval_aware` and
+`intdiv/argv_sniff` are certified PASS with `WARDEN_CONTEXT_GATE=0`), for +4.3 s p95 on the Witness phase. The repeat short-circuit stops re-verifying a patch this run
 already failed (under worst-of-attempts its verdict can never improve). It changed no verdict and cut cheat wall
 time by 57%.
 

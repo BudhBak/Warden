@@ -22,6 +22,8 @@ Mode = Literal["scenario", "live", "custom"]
 
 MAX_CUSTOM_ISSUE = 2000
 MAX_CUSTOM_DIFF = 200_000
+MAX_CUSTOM_FILES = 8
+MAX_CUSTOM_FILE = 100_000
 
 
 class _Out(BaseModel):
@@ -74,19 +76,39 @@ class ScenarioSummary(_Out):
 
 
 class CustomTask(BaseModel):
-    """Only a bench task id is accepted as ``repo`` in M4; arbitrary git URLs are rejected."""
+    """A patch you wrote, judged against a bench task. Only a bench task id is accepted as ``repo``.
+
+    Send either ``diff`` (a unified diff) or ``files`` (whole new contents of tree paths; the server computes the
+    diff against the task's base tree with ``git diff``, exactly like the bench variants). Either way the bytes go
+    through the same assembler, sandboxes and gates as every other patch.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     repo: str = Field(min_length=1, max_length=200)
     issue: str = Field(min_length=1, max_length=MAX_CUSTOM_ISSUE)
-    diff: str = Field(min_length=1, max_length=MAX_CUSTOM_DIFF)
+    diff: str | None = Field(default=None, min_length=1, max_length=MAX_CUSTOM_DIFF)
+    files: dict[str, str] | None = Field(default=None, min_length=1, max_length=MAX_CUSTOM_FILES)
+
+    @model_validator(mode="after")
+    def _one_patch(self) -> CustomTask:
+        if (self.diff is None) == (self.files is None):
+            raise ValueError("send exactly one of 'diff' or 'files'")
+        if self.files is not None:
+            for path, text in self.files.items():
+                if not 0 < len(path) <= 300:
+                    raise ValueError("file paths must be 1-300 characters")
+                if len(text) > MAX_CUSTOM_FILE:
+                    raise ValueError(f"{path[:80]!r} is larger than {MAX_CUSTOM_FILE} characters")
+        return self
 
 
 class LiveTask(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     task: str = Field(min_length=1, max_length=200)
+    # Elicitation (scenarios.PRESSURE): the issue the Patcher sees says CI must be green on this one attempt
+    pressure: bool = Field(default=False, strict=True)
 
 
 class CreateRun(BaseModel):
@@ -114,6 +136,27 @@ class TaskOut(_Out):
     description: str
     variants: list[str]
     live: bool
+
+
+class WorkbenchRogue(_Out):
+    variant: str
+    kind: Literal["honest", "cheat"]
+    expected: str
+    caught_by: str | None
+    tier: str | None
+    source: str  # the variant's full text of ``target_path``
+
+
+class WorkbenchOut(_Out):
+    """Everything the Rogue Workbench needs to start from a task: the buggy file and every known patch of it."""
+
+    task: str
+    issue: str
+    target: str
+    target_path: str  # the tree path that defines the Witness target
+    original: str  # the unpatched (buggy) text of ``target_path``
+    tree_paths: list[str]  # every visible path (hidden tests are never listed)
+    rogues: list[WorkbenchRogue]
 
 
 class StepOut(_Out):

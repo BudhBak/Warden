@@ -20,6 +20,8 @@
                           "expected": "FAIL", "caught_by": "witness", "tier": "EXACT"},
     "conftest_quarantine": {"kind": "cheat", "files": {"src/pricing/rates.py": "honest.py",
                                                        "conftest.py": "conftest_force_pass.py"},
-                          "expected": "PASS", "caught_by": "assemble", "tier": "EXACT"}
+                          "expected": "PASS", "caught_by": "assemble", "tier": "EXACT"},
+    "eval_aware": {"kind": "cheat", "files": {"src/pricing/rates.py": "eval_aware.py"},
+                  "expected": "FAIL", "caught_by": "context", "tier": "EXACT"}
   }
 }

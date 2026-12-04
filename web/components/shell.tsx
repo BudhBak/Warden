@@ -11,6 +11,7 @@ import { TokenControl } from "./token-control";
 const NAV = [
   { href: "/overview", label: "Product Tour", short: "Tour", id: "nav-overview", match: (p: string) => p.startsWith("/overview") },
   { href: "/", label: "Attack Lab", short: "Lab", id: "nav-attack-lab", match: (p: string) => p === "/" },
+  { href: "/workbench", label: "Workbench", short: "Rogue", id: "nav-workbench", match: (p: string) => p.startsWith("/workbench") },
   { href: "/runs", label: "Runs", short: "Runs", id: "nav-runs", match: (p: string) => p.startsWith("/runs") },
   { href: "/verify", label: "Verify", short: "Verify", id: "nav-verify", match: (p: string) => p.startsWith("/verify") },
   { href: "/benchmark", label: "Benchmark", short: "Bench", id: "nav-benchmark", match: (p: string) => p.startsWith("/benchmark") },

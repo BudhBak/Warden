@@ -39,7 +39,7 @@ from kernel.worker import claim, get_run
 DEFAULT_ADMIN_DSN = "postgresql://postgres:wardenadmin@localhost:54329/postgres"
 TERMINAL = ("DONE", "ABSTAIN", "DEGRADED")
 PHASES = ("holdout", "oracle", "witness", "specificity", "certify")
-EXACT_GATES = {"assemble", "witness", "perturbation", "metamorphic"}
+EXACT_GATES = {"assemble", "witness", "perturbation", "metamorphic", "context"}
 
 
 @contextmanager
@@ -97,6 +97,8 @@ def gate_failed(g: dict[str, Any]) -> str | None:
         pert = g.get("perturbation") or {}
         if str(g.get("reason", "")).startswith("metamorphic"):
             return "metamorphic"
+        if str(g.get("reason", "")).startswith("context "):
+            return "context"
         if pert.get("only_neighbours_failed"):
             return "perturbation"
         return "witness"

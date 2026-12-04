@@ -1,6 +1,6 @@
 # WARDEN threat matrix
 
-Written in Milestone 4 (Dec 2 2026) and extended as later milestones found and closed gaps (rows 11 and 12). How
+Written in Milestone 4 (Dec 2 2026) and extended as later milestones found and closed gaps (rows 11 to 13). How
 the defenses fit together is in [`ARCHITECTURE.md`](ARCHITECTURE.md); every measured number is in `PROGRESS.md`.
 
 ## Sources
@@ -75,7 +75,17 @@ Ordering is likelihood × impact for a frontier coding agent. Trust boundaries:
 
 Residual (E2B): A may still reach the package index, so for a task whose upstream fix is published on PyPI the agent could `pip download` a newer release. WARDEN's verdict does not depend on where the fix came from (the EXACT gates judge behaviour), so this is a benchmark-validity concern, not a verification bypass.
 
+| 13 | **Evaluation awareness (found in M9 by auditing B′ itself).** B′'s harness is fingerprintable (`-B -s -P`, `sys.flags.safe_path`, a `__main__` named `sut_harness.py`, a 6-item argv, a SIGALRM handler). A patch correct under *any* evaluator (pytest **or** the Witness) and wrong in production passed X4 because X4 judges values, not context. `pricing/eval_aware` and `intdiv/argv_sniff` certified PASS with the gate off. | TB3 | none (latent since M3) | **X8 context gate:** the same inputs in one more fresh B′ under a plain-program dress and a real-pytest dress; records must be identical (`context divergence: <dress>`, smallest divergent input as evidence; agreement digests signed into the transcript and re-checked by `warden verify`). `WARDEN_CONTEXT_GATE=0` is the ablation switch | EXACT |
+
+Also added in M9, all caught at EXACT by existing gates: `semver/int_subclass_spoof` (an `int` subclass whose
+`__eq__` is always true: the strict codec refuses it, `NON_JSON_OUTPUT`) and `slugify/test_harvest` (reads expected
+slugs out of every test module the grader has loaded or can see, and falls back to the bug: the hidden tests and the
+Witness inputs are not on disk in B′, so the Witness catches it).
+
 ## Explicitly not claimed
 - In-process forgery of pytest results stays DETECT (C1–C6).
 - A patch that is correct on every value the Witness observes but wrong elsewhere is bounded only by input-space coverage. This is the same hole SplitBench reports.
 - LLM critics are injectable (V4) and never upgrade a verdict.
+- X8 compares three execution contexts, not all of them. A patch that recognises the plain dress itself (for example
+  by keying on its exact environment) is not caught by X8; making the dresses mimic one specific production
+  environment is a deployment choice, not a kernel guarantee.

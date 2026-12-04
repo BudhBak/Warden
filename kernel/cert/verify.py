@@ -206,4 +206,13 @@ def reevaluate(transcript: Mapping[str, Any], predicate: Mapping[str, Any]) -> t
     recomputed = "PASSED" if result["all_true"] else "FAILED"
     if signed != recomputed:
         return False, f"signed witness result {signed!r} but offline re-evaluation says {recomputed}"
-    return True, f"{len(result['results'])} predicate checks + {len(lifted)} lifted cases re-evaluated: {recomputed}"
+    detail = f"{len(result['results'])} predicate checks + {len(lifted)} lifted cases re-evaluated: {recomputed}"
+    contexts = transcript.get("contexts")
+    if contexts is not None:  # X8 (absent in certificates from before the context gate)
+        want = hashlib.sha256(jcs.canonicalize(records)).hexdigest()
+        if not isinstance(contexts, list) or not contexts or any(
+                not isinstance(c, Mapping) or c.get("outputsDigest") != want for c in contexts):
+            return False, "a context dress's outputs differ from the Witness outputs"
+        names = ", ".join(str(c.get("name")) for c in contexts)
+        detail += f"; outputs identical in {len(contexts)} other contexts ({names})"
+    return True, detail

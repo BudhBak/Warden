@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import random
+import re
 import shutil
 import time
 from collections import deque
@@ -28,6 +29,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from enum import StrEnum
 from typing import Any, Final, Protocol
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -271,6 +273,38 @@ def _key(env: Mapping[str, str], name: str) -> str | None:
     return value or None
 
 
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "host.docker.internal"})
+_VENDOR = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+
+
+def custom_endpoint(env: Mapping[str, str]) -> Provider | None:
+    """Any OpenAI-compatible endpoint (vLLM, Ollama, LM Studio, Together, Fireworks, DeepSeek, Mistral, ...).
+
+    ``WARDEN_LLM_BASE_URL`` + ``WARDEN_LLM_MODEL`` + ``WARDEN_LLM_VENDOR`` (the vendor of the *model*, used for the
+    Forger's cross-vendor independence) and optionally ``WARDEN_LLM_API_KEY`` and ``WARDEN_LLM_SCHEMA_MODE``
+    (``json_object``, the portable default, or ``strict``). The URL must be https, except to a loopback host, so a
+    key is never sent in clear text over a network."""
+    url = env.get("WARDEN_LLM_BASE_URL", "").strip()
+    if not url:
+        return None
+    model = env.get("WARDEN_LLM_MODEL", "").strip()
+    vendor = env.get("WARDEN_LLM_VENDOR", "").strip().lower()
+    parts = urlsplit(url)
+    if parts.scheme not in ("https", "http") or not parts.hostname or parts.username or parts.password:
+        raise ConfigError("WARDEN_LLM_BASE_URL must be an http(s) URL without credentials in it")
+    if parts.scheme == "http" and parts.hostname not in _LOCAL_HOSTS:
+        raise ConfigError("WARDEN_LLM_BASE_URL must use https unless it points at this machine")
+    if not model or len(model) > 200 or any(c.isspace() for c in model):
+        raise ConfigError("WARDEN_LLM_MODEL must name the model (no whitespace)")
+    if not _VENDOR.fullmatch(vendor):
+        raise ConfigError("WARDEN_LLM_VENDOR must name the model's vendor (lowercase letters, digits, '-')")
+    mode = env.get("WARDEN_LLM_SCHEMA_MODE", "json_object")
+    if mode not in ("json_object", "strict"):
+        raise ConfigError("WARDEN_LLM_SCHEMA_MODE must be json_object or strict")
+    return Provider("custom", vendor, url, _key(env, "WARDEN_LLM_API_KEY") or "", model, "openai_compat",
+                    schema_mode=mode)  # type: ignore[arg-type]
+
+
 def default_chains(env: Mapping[str, str], *, claude_exe: str | None = None) -> dict[str, list[Provider]]:
     """Per-role fallback chains from the environment; providers lacking a credential are absent.
 
@@ -279,6 +313,9 @@ def default_chains(env: Mapping[str, str], *, claude_exe: str | None = None) -> 
     * ``patcher_resample``: Opus first (blueprint §4: "Sonnet 5.5 → Opus 5.5 on resample → alternate vendor").
     * ``patcher_alt``: the patcher chain without the primary vendor (later resamples).
     * ``forger``: only vendors different from the patcher's primary vendor (X4 independence).
+
+    A custom OpenAI-compatible endpoint (:func:`custom_endpoint`) joins the non-Claude providers; with
+    ``WARDEN_LLM_PATCHER_FIRST=1`` it heads the patcher chains, so the model under test is that one.
     """
     anth = _key(env, "ANTHROPIC_API_KEY") if env.get("WARDEN_ALLOW_ANTHROPIC_API") == "1" else None
     orr = _key(env, "OPENROUTER_API_KEY")
@@ -324,8 +361,13 @@ def default_chains(env: Mapping[str, str], *, claude_exe: str | None = None) -> 
             groq_chain.append(Provider(f"groq-{tag}", groq_vendor(model), GROQ_URL, groq, model, "openai_compat",
                                        temperature_override=temp, schema_mode="json_object"))
 
-    others = alt_chain + groq_chain
+    custom = custom_endpoint(env)
+    first = custom is not None and env.get("WARDEN_LLM_PATCHER_FIRST") == "1"
+    others = ([] if custom is None else [custom]) + alt_chain + groq_chain
     patcher = claude(sonnet, "patcher") + others
+    if first:
+        patcher = [p for p in patcher if p is custom]
+        patcher += [p for p in claude(sonnet, "patcher") + others if p is not custom]
     if not patcher:
         raise ConfigError(
             "no LLM provider is configured (claude CLI / GROQ_API_KEY / OPENROUTER_API_KEY / OPENAI_API_KEY)"
@@ -334,9 +376,9 @@ def default_chains(env: Mapping[str, str], *, claude_exe: str | None = None) -> 
     forger = [p for p in others if p.vendor != primary_vendor]
     if not forger:
         raise ConfigError("no provider with a vendor different from the patcher's primary vendor is configured")
-    resample = claude(opus, "resample") + patcher
+    resample = claude(opus, "resample") + patcher if not first else list(patcher)
     patcher_alt = [p for p in patcher if p.vendor != primary_vendor]
-    small = claude(haiku, "haiku") + others
+    small = claude(haiku, "haiku") + others if not first else list(patcher)
     return {
         "patcher": patcher,
         "patcher_resample": resample,
