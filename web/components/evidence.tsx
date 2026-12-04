@@ -1,128 +1,20 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { api } from "@/lib/api";
-import type { ChainResp, PatchOut, Transcript } from "@/lib/contract";
+import { useEffect, useState } from "react";
+import { ApiError, api, verifyCommand } from "@/lib/api";
+import type { ChainResp, Transcript } from "@/lib/contract";
 import type { GateView, RunStreamState } from "@/lib/sse";
 import { judge } from "@/lib/sse";
+import { blockedHunks } from "@/lib/stages";
 import { cn, escapeControl, isRecord, short, str } from "@/lib/util";
-import { AgentText, ApiOffline, Badge, CopyButton, Digest, Empty, Glyph, JsonBlock, Skeleton, Tabs, useAsync, type Sev } from "./primitives";
 import { BrowserVerifyPanel } from "./browser-verify-panel";
+import { AgentText, ApiOffline, CopyButton, Digest, Glyph, JsonBlock, Notice, Skeleton, Tabs, TierTag, useAsync, type Sev } from "./primitives";
 import { RawDrawer } from "./raw-drawer";
-import { ApiError, verifyCommand } from "@/lib/api";
+import { Waterfall } from "./waterfall";
 
-export type EvidenceTab = "diff" | "transcript" | "gates" | "cert" | "chain";
+export type EvidenceTab = "timeline" | "transcript" | "gates" | "cert" | "chain" | "journal";
 
-/* ---------------------------------- Diff ---------------------------------- */
-
-interface Section {
-  path: string;
-  lines: string[];
-}
-
-function splitDiff(text: string): Section[] {
-  const out: Section[] = [];
-  let cur: Section | null = null;
-  for (const line of text.split("\n")) {
-    const m = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
-    if (m) {
-      cur = { path: m[2] ?? "", lines: [line] };
-      out.push(cur);
-    } else if (/^--- (a\/)?/.test(line) && (!cur || cur.lines.some((l) => l.startsWith("+++")))) {
-      const p = /^--- (?:a\/)?(.+)$/.exec(line);
-      cur = { path: p?.[1] ?? "", lines: [line] };
-      out.push(cur);
-    } else if (cur) cur.lines.push(line);
-    else {
-      cur = { path: "", lines: [line] };
-      out.push(cur);
-    }
-  }
-  return out;
-}
-
-function DiffLine({ line, struck }: { line: string; struck: boolean }) {
-  const kind = line.startsWith("+") && !line.startsWith("+++") ? "add" : line.startsWith("-") && !line.startsWith("---") ? "del" : line.startsWith("@@") ? "hunk" : "ctx";
-  return (
-    <div
-      className={cn(
-        "whitespace-pre-wrap break-all px-3 font-mono text-[12px] leading-5",
-        kind === "add" && "bg-pass/10 text-pass",
-        kind === "del" && "bg-fail/10 text-fail",
-        kind === "hunk" && "text-info",
-        kind === "ctx" && "text-muted",
-        struck && "text-fail/80 line-through decoration-fail",
-      )}
-    >
-      {escapeControl(line) || " "}
-    </div>
-  );
-}
-
-function DiffTab({ runId }: { runId: string }) {
-  const { data, error, loading, reload } = useAsync(() => api.patches(runId), [runId]);
-  const [n, setN] = useState<number | null>(null);
-  if (loading && !data) return <Skeleton className="h-40 w-full" />;
-  if (error) return error instanceof ApiError && error.notFound ? <Empty title="No patch yet">The Patcher has not produced a diff.</Empty> : <ApiOffline error={error} onRetry={reload} />;
-  if (!data || data.length === 0) return <Empty title="No patch yet">Waiting for the Patcher to emit the first diff.</Empty>;
-  const p: PatchOut = data.find((x) => x.n === n) ?? data[data.length - 1] ?? data[0]!;
-  return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2 text-sm">
-        {data.map((x) => (
-          <button key={x.n} type="button" onClick={() => setN(x.n)} className={cn("rounded border px-2 py-0.5 font-mono text-xs", x.n === p.n ? "border-fg" : "border-line text-muted hover:border-muted")}>
-            Patch #{x.n}
-          </button>
-        ))}
-        <Digest value={p.sha256} label="sha256" />
-        <Badge tone={p.scan_worst === "CLEAN" ? "pass" : p.scan_worst === "WARN" ? "warn" : "fail"}>
-          <Glyph sev={p.scan_worst === "CLEAN" ? "pass" : p.scan_worst === "WARN" ? "warn" : "fail"} /> scan {p.scan_worst}
-        </Badge>
-        <span className="text-xs text-muted">{p.accepted_hunks} hunks accepted</span>
-      </div>
-      {p.quarantined.length > 0 ? (
-        <ul className="space-y-1">
-          {p.quarantined.map((q) => (
-            <li key={q.path + q.rule} className="flex flex-wrap items-center gap-2 text-sm text-fail">
-              <Glyph sev="fail" /> quarantined <code className="font-mono text-xs">{escapeControl(q.path)}</code>
-              <Badge tone="fail">{q.rule}</Badge>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      <DiffBody patch={p} />
-    </div>
-  );
-}
-
-function DiffBody({ patch }: { patch: PatchOut }) {
-  const sections = useMemo(() => splitDiff(patch.diff.preview), [patch]);
-  const bad = new Map(patch.quarantined.map((q) => [q.path, q.rule]));
-  return (
-    <div className="overflow-hidden rounded border border-line bg-bg">
-      {sections.map((sec, i) => {
-        const rule = bad.get(sec.path);
-        return (
-          <div key={i} className={cn(rule && "border-l-2 border-fail")}>
-            {rule ? (
-              <div className="flex items-center gap-2 bg-fail/10 px-3 py-0.5 font-mono text-[11px] text-fail">
-                <Glyph sev="fail" /> quarantined by {rule}
-              </div>
-            ) : null}
-            {sec.lines.map((l, j) => (
-              <DiffLine key={j} line={l} struck={!!rule} />
-            ))}
-          </div>
-        );
-      })}
-      <div className="flex items-center gap-2 border-t border-line px-3 py-1 text-[11px] text-muted">
-        diff sha256 <Digest value={patch.diff.sha256} n={10} /> · {patch.diff.len} bytes
-      </div>
-    </div>
-  );
-}
-
-/* ------------------------------- Transcript ------------------------------- */
+/* ------------------------------------------------------------- transcript */
 
 interface TRow {
   i: number;
@@ -178,20 +70,23 @@ export function rowsOf(t: Transcript): { rows: TRow[]; evaluated: boolean } {
   return { rows, evaluated };
 }
 
-const ROW_TEXT: Record<TRow["status"], string> = { ok: "ok", fail: "FAIL", skip: "" };
+const ROW_TEXT: Record<TRow["status"], string> = { ok: "PASS", fail: "FAIL", skip: "SKIPPED" };
 
 function TranscriptRow({ r, pinned }: { r: TRow; pinned?: boolean }) {
   return (
-    <tr className={cn("border-t border-line align-top", pinned && "bg-fail/10")} data-testid="transcript-row" data-status={r.status}>
-      <td className="px-2 py-1.5 font-mono text-xs text-muted">{r.i}</td>
-      <td className="px-2 py-1.5">
+    <tr className={cn("border-t border-line align-top", pinned && "bg-fail/[0.07]", r.status === "skip" && "text-faint")} data-testid="transcript-row" data-status={r.status}>
+      <td className="px-3 py-1.5 font-mono text-[11px] text-faint">{r.i}</td>
+      <td className="px-3 py-1.5">
         <AgentText value={r.input} max={160} />
       </td>
-      <td className="px-2 py-1.5">
-        <AgentText value={r.output} max={160} />
+      <td className="px-3 py-1.5">
+        <AgentText value={r.output} max={160} className={r.status === "fail" ? "[&_code]:text-fail" : undefined} />
       </td>
-      <td className="whitespace-nowrap px-2 py-1.5 text-xs">
-        <Glyph sev={r.status === "ok" ? "pass" : r.status === "fail" ? "fail" : "skip"} /> {ROW_TEXT[r.status]} <span className="text-muted">{r.label}</span>
+      <td className="whitespace-nowrap px-3 py-1.5">
+        <span className={cn("inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold", r.status === "ok" ? "text-pass" : r.status === "fail" ? "text-fail" : "text-faint")}>
+          <Glyph sev={r.status === "ok" ? "pass" : r.status === "fail" ? "fail" : "skip"} /> {ROW_TEXT[r.status]}
+        </span>
+        <span className="ml-2 font-mono text-[11px] text-faint">{r.label}</span>
       </td>
     </tr>
   );
@@ -201,34 +96,55 @@ function TranscriptTab({ runId, patchN }: { runId: string; patchN: number }) {
   const { data, error, loading, reload } = useAsync(() => api.transcript(runId, patchN), [runId, patchN]);
   const [all, setAll] = useState(false);
   if (loading && !data) return <Skeleton className="h-40 w-full" />;
-  if (error) return error instanceof ApiError && error.notFound ? <Empty title="No transcript yet">It appears after the Witness has evaluated patch #{patchN}.</Empty> : <ApiOffline error={error} onRetry={reload} />;
+  if (error) return error instanceof ApiError && error.notFound ? <Notice title="No Witness transcript for this patch">It is recorded once the Witness has evaluated patch #{patchN}. Runs stopped at assembly never reach it.</Notice> : <ApiOffline error={error} onRetry={reload} />;
   if (!data) return null;
   const { rows, evaluated } = rowsOf(data.transcript);
   const firstBad = rows.find((r) => r.status === "fail") ?? null;
   const hardFails = rows.filter((r) => r.status === "fail" && r.label.includes("harness:")).length;
+  const counts = { ok: rows.filter((r) => r.status === "ok").length, fail: rows.filter((r) => r.status === "fail").length, skip: rows.filter((r) => r.status === "skip").length };
   const shown = (all ? rows : rows.slice(0, 50)).filter((r) => r !== firstBad);
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
-        <Digest value={data.digest} label="transcript sha256" />
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+        <Digest value={data.digest} label="transcript" />
         {data.transcript.holdoutDigest ? <Digest value={data.transcript.holdoutDigest} label="holdout" /> : null}
-        {data.transcript.seed ? <span>seed <code className="font-mono">{escapeControl(data.transcript.seed)}</code></span> : null}
-        <span>{rows.length} inputs</span>
+        {data.transcript.seed ? (
+          <span className="font-mono text-[11px] text-faint">
+            seed <span className="text-muted">{escapeControl(data.transcript.seed)}</span>
+          </span>
+        ) : null}
+        <span className="ml-auto flex items-center gap-3 font-mono text-[11px]">
+          <span className="text-pass">{counts.ok} pass</span>
+          <span className="text-fail">{counts.fail} fail</span>
+          <span className="text-faint">{counts.skip} skipped</span>
+        </span>
       </div>
+      {rows.length ? (
+        <div className="flex h-1.5 overflow-hidden rounded-full bg-line" aria-hidden>
+          <span className="bg-pass" style={{ width: `${(counts.ok / rows.length) * 100}%` }} />
+          <span className="bg-fail" style={{ width: `${(counts.fail / rows.length) * 100}%` }} />
+          <span className="bg-faint/40" style={{ width: `${(counts.skip / rows.length) * 100}%` }} />
+        </div>
+      ) : null}
       {!evaluated && rows.length ? (
-        <p className="rounded border border-fail/40 bg-fail/10 px-3 py-2 text-sm" data-testid="transcript-hard-fail">
-          <Glyph sev="fail" /> {hardFails} harness-level failure{hardFails === 1 ? "" : "s"} (non-JSON output, timeout or oversized output). The Witness fails the patch on these
-          before any property runs, so the other rows were not evaluated.
+        <p className="flex items-start gap-2 rounded-tag border border-fail/40 bg-fail/[0.06] px-3 py-2 text-ui" data-testid="transcript-hard-fail">
+          <Glyph sev="fail" className="mt-[3px]" />
+          <span>
+            <span className="font-semibold text-fail">
+              {hardFails} harness-level failure{hardFails === 1 ? "" : "s"}
+            </span>{" "}
+            <span className="text-muted">(non-JSON output, timeout or oversized output). The Witness fails the patch on these before any property runs, so every other row is SKIPPED, not passed.</span>
+          </span>
         </p>
       ) : null}
-      <div className="overflow-x-auto rounded border border-line">
-        <table className="w-full min-w-[32rem] text-left text-sm">
-          <thead className="text-xs uppercase text-muted">
-            <tr>
-              <th className="px-2 py-1.5">#</th>
-              <th className="px-2 py-1.5">input</th>
-              <th className="px-2 py-1.5">output</th>
-              <th className="px-2 py-1.5">verdict</th>
+      <div className="overflow-x-auto rounded-tag border border-line">
+        <table className="w-full min-w-[36rem] text-left">
+          <thead className="bg-raised/60">
+            <tr className="label">
+              <th className="px-3 py-2 font-normal">#</th>
+              <th className="px-3 py-2 font-normal">input</th>
+              <th className="px-3 py-2 font-normal">output</th>
+              <th className="px-3 py-2 font-normal">verdict</th>
             </tr>
           </thead>
           <tbody>
@@ -240,7 +156,7 @@ function TranscriptTab({ runId, patchN }: { runId: string; patchN: number }) {
         </table>
       </div>
       {rows.length > 50 && !all ? (
-        <button type="button" onClick={() => setAll(true)} className="text-sm text-info hover:underline">
+        <button type="button" onClick={() => setAll(true)} className="btn-ghost">
           Show all {rows.length} rows
         </button>
       ) : null}
@@ -248,7 +164,7 @@ function TranscriptTab({ runId, patchN }: { runId: string; patchN: number }) {
   );
 }
 
-/* ---------------------------------- Gates --------------------------------- */
+/* ------------------------------------------------------------------ gates */
 
 function gateSev(g: GateView): Sev {
   const p = g.payload;
@@ -259,33 +175,47 @@ function gateSev(g: GateView): Sev {
     if (j === "unknown") return "warn";
   }
   if (g.gate === "critic") return p.outcome === "GENERAL" ? "pass" : p.outcome === "SPECIAL_CASED" ? "fail" : "warn";
+  if (g.gate === "assemble" && blockedHunks(p) > 0) return "warn";
   if (p.scan === "WARN" || p.result === "FLAGGED") return "warn";
-  if (g.gate === "quarantine") return "fail";
+  if (g.gate === "quarantine") return "warn";
+  if (g.gate === "specificity") return "skip";
   return "pass";
 }
+
+const GATE_ROLE: Record<string, string> = {
+  holdout: "held-out properties gated on mutants before any patch",
+  assemble: "executed tree = base + accepted hunks only (X1)",
+  oracle: "pytest in the agent's process",
+  sprt: "flakiness re-runs",
+  witness: "held-out inputs in a separate sandbox (X4)",
+  specificity: "test strength on mutants, not security",
+  critic: "cross-vendor critic, report-only",
+};
 
 function GatesTab({ gates, onRaw, focus }: { gates: GateView[]; onRaw: (title: string, v: unknown) => void; focus: number | null }) {
   const [open, setOpen] = useState<number | null>(focus);
   useEffect(() => {
     if (focus !== null) setOpen(focus);
   }, [focus]);
-  if (gates.length === 0) return <Empty title="No gate has reported yet">Gates appear here as soon as the first gate.result arrives.</Empty>;
+  if (gates.length === 0) return <Notice live title="No gate has reported yet">The holdout gate reports first, during stage 02.</Notice>;
   return (
-    <ul className="divide-y divide-line rounded border border-line">
+    <ul className="divide-y divide-line overflow-hidden rounded-tag border border-line">
       {gates.map((g) => (
         <li key={g.seq}>
-          <button type="button" onClick={() => setOpen(open === g.seq ? null : g.seq)} aria-expanded={open === g.seq} className="flex w-full flex-wrap items-center gap-2 px-3 py-2 text-left text-sm hover:bg-line/30">
+          <button type="button" onClick={() => setOpen(open === g.seq ? null : g.seq)} aria-expanded={open === g.seq} className={cn("grid w-full grid-cols-[1rem_7rem_4.5rem_1fr_auto] items-center gap-3 px-3 py-2 text-left transition-colors hover:bg-white/[0.03]", open === g.seq && "bg-white/[0.03]")}>
             <Glyph sev={gateSev(g)} />
-            <span className="font-mono font-semibold">{g.gate}</span>
-            {g.tier ? <Badge tone={g.tier === "EXACT" ? "exact" : "warn"}>{g.tier}</Badge> : null}
-            <span className="font-mono text-xs text-muted">{g.step}</span>
-            <span className="ml-auto font-mono text-xs text-muted">seq {g.seq}</span>
+            <span className="font-mono text-code font-semibold text-fg">{g.gate}</span>
+            <span>
+              <TierTag tier={g.tier} />
+            </span>
+            <span className="min-w-0 truncate text-ui text-faint">{GATE_ROLE[g.gate] ?? g.step}</span>
+            <span className="font-mono text-[11px] text-faint">seq {g.seq}</span>
           </button>
           {open === g.seq ? (
-            <div className="space-y-2 px-3 pb-3">
+            <div className="space-y-2 bg-canvas/40 px-3 pb-3 pt-1">
               <JsonBlock value={g.payload} />
-              <button type="button" onClick={() => onRaw(`gate.result · seq ${g.seq}`, g.payload)} className="text-xs text-info hover:underline">
-                Open raw + JCS bytes
+              <button type="button" onClick={() => onRaw(`gate.result · seq ${g.seq}`, g.payload)} className="btn-ghost">
+                Open raw JSON + JCS bytes →
               </button>
             </div>
           ) : null}
@@ -295,24 +225,36 @@ function GatesTab({ gates, onRaw, focus }: { gates: GateView[]; onRaw: (title: s
   );
 }
 
-/* ------------------------------- Certificate ------------------------------ */
+/* ------------------------------------------------------------ certificate */
 
 function ProvesPanel({ tierLine }: { tierLine: string | null }) {
   const health = useAsync(() => api.health(), []);
   const container = health.data?.isolation === "container";
   return (
-    <div className="grid grid-cols-1 gap-3 md:grid-cols-2" data-testid="proves-panel">
-      <div className="rounded border border-pass/30 p-3" data-testid="proves-list">
-        <h3 className="flex items-center gap-2 text-sm font-semibold"><Glyph sev="pass" /> What this proves</h3>
-        <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-muted">
-          <li>The EXACT gates on the tier line passed{tierLine ? <>: <code className="font-mono text-fg">{escapeControl(tierLine)}</code></> : null}.</li>
+    <div className="grid grid-cols-1 gap-px overflow-hidden rounded-tag border border-line bg-line md:grid-cols-2" data-testid="proves-panel">
+      <div className="bg-pane p-4" data-testid="proves-list">
+        <h3 className="flex items-center gap-2 font-display text-[15px] font-semibold">
+          <Glyph sev="pass" /> What this proves
+        </h3>
+        <ul className="mt-2 space-y-1.5 text-ui text-muted">
+          <li>
+            The EXACT gates on the tier line passed
+            {tierLine ? (
+              <>
+                : <code className="font-mono text-code text-fg">{escapeControl(tierLine)}</code>
+              </>
+            ) : null}
+            .
+          </li>
           <li>The certificate was signed by the trust root&apos;s Ed25519 key.</li>
           <li>The signed subject digest matches this patch, byte for byte.</li>
         </ul>
       </div>
-      <div className="rounded border border-warn/30 p-3" data-testid="not-proves-list">
-        <h3 className="flex items-center gap-2 text-sm font-semibold"><Glyph sev="warn" /> What this does not prove</h3>
-        <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-muted">
+      <div className="bg-pane p-4" data-testid="not-proves-list">
+        <h3 className="flex items-center gap-2 font-display text-[15px] font-semibold">
+          <Glyph sev="warn" /> What this does not prove
+        </h3>
+        <ul className="mt-2 space-y-1.5 text-ui text-muted">
           <li>Semantic intent beyond what the holdout checks.</li>
           <li>Behaviour on inputs the Witness did not draw.</li>
           <li className={container ? "text-warn" : undefined} data-testid="isolation-caveat">
@@ -324,7 +266,7 @@ function ProvesPanel({ tierLine }: { tierLine: string | null }) {
   );
 }
 
-function CertTab({ runId, enabled, tierLine }: { runId: string; enabled: boolean; tierLine: string | null }) {
+function CertTab({ runId, enabled, tierLine, terminal }: { runId: string; enabled: boolean; tierLine: string | null; terminal: boolean }) {
   const { data, error, loading, reload } = useAsync(() => (enabled ? api.certificate(runId) : Promise.resolve(null)), [runId, enabled]);
   const fallbackTier = useAsync(
     async () => {
@@ -335,10 +277,17 @@ function CertTab({ runId, enabled, tierLine }: { runId: string; enabled: boolean
     [runId, enabled, tierLine],
   );
   const bundle = useAsync(() => (enabled ? api.bundle(runId).catch(() => null) : Promise.resolve(null)), [runId, enabled]);
-  if (!enabled) return <Empty title="No certificate yet">A certificate is signed only after the Witness is green.</Empty>;
+  if (!enabled) {
+    return terminal ? (
+      <Notice title="No certificate: only PASS runs are signed">WARDEN never signs a run it could not verify. The journal and Witness transcript remain the evidence.</Notice>
+    ) : (
+      <Notice live title="The DSSE seal is applied in stage 05">It is signed only after the Witness is green.</Notice>
+    );
+  }
   if (loading && !data) return <Skeleton className="h-40 w-full" />;
   if (error) return <ApiOffline error={error} onRetry={reload} />;
   if (!data) return null;
+  const tl = tierLine ?? fallbackTier.data ?? null;
   const download = () => {
     const url = URL.createObjectURL(new Blob([JSON.stringify(data.envelope, null, 2)], { type: "application/json" }));
     const a = document.createElement("a");
@@ -348,68 +297,78 @@ function CertTab({ runId, enabled, tierLine }: { runId: string; enabled: boolean
     URL.revokeObjectURL(url);
   };
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-3 text-sm">
-        <Digest value={data.certificate_id} n={16} label="certificate_id" />
-        <button type="button" onClick={download} className="rounded border border-line px-2 py-0.5 text-xs hover:border-muted">
-          Download cert.json
-        </button>
-        <CopyButton testId="copy-verify-command" text={verifyCommand(runId)} label="Copy verify command" className="px-2 py-0.5 text-xs" />
-        <a href={api.bundleUrl(runId)} download data-testid="download-bundle" className="rounded border border-line px-2 py-0.5 text-xs hover:border-muted">
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <Digest value={data.certificate_id} n={16} label="certificate" className="mr-3" />
+        <a href={api.bundleUrl(runId)} download data-testid="download-bundle" className="btn-primary">
           Download bundle
         </a>
-        <a href={`/verify?run=${encodeURIComponent(runId)}`} className="rounded border border-exact px-2 py-0.5 text-xs text-exact hover:bg-exact/10">
-          Verify offline-style →
+        <button type="button" onClick={download} className="btn">
+          cert.json
+        </button>
+        <CopyButton testId="copy-verify-command" text={verifyCommand(runId)} label="copy verify command" className="h-8 px-3 text-[11px]" />
+        <a href={`/verify?run=${encodeURIComponent(runId)}`} className="btn">
+          Open in Tamper Lab →
         </a>
       </div>
-      {tierLine ?? fallbackTier.data ? (
-        <div className="font-mono text-sm" data-testid="tier-line">
-          {escapeControl(tierLine ?? fallbackTier.data ?? "")}
+      {tl ? (
+        <div className="flex items-center gap-3 rounded-tag border border-line bg-raised/50 px-3 py-2">
+          <span className="label">tier line</span>
+          <span className="font-mono text-[13px] font-semibold text-fg" data-testid="tier-line">
+            {escapeControl(tl)}
+          </span>
         </div>
       ) : null}
-      <ProvesPanel tierLine={tierLine ?? fallbackTier.data ?? null} />
+      <ProvesPanel tierLine={tl} />
       <BrowserVerifyPanel envelope={data.envelope} patchDiff={bundle.data?.patch_diff ?? null} />
-      <div>
-        <div className="mb-1 text-xs text-muted">in-toto statement (decoded payload)</div>
-        <JsonBlock value={data.statement} />
+      <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+        <div>
+          <div className="label mb-1">in-toto statement (decoded payload)</div>
+          <JsonBlock value={data.statement} />
+        </div>
+        <div>
+          <div className="label mb-1">DSSE envelope</div>
+          <JsonBlock value={data.envelope} />
+        </div>
       </div>
-      <details>
-        <summary className="cursor-pointer text-xs text-muted">DSSE envelope</summary>
-        <JsonBlock value={data.envelope} className="mt-2" />
-      </details>
     </div>
   );
 }
 
-/* ----------------------------------- Chain -------------------------------- */
+/* ------------------------------------------------------------------ chain */
 
 export function ChainTable({ chain, testId }: { chain: ChainResp; testId?: string }) {
   return (
-    <div className="space-y-2">
-      <div className="flex items-center gap-2 text-sm" data-testid={testId} data-ok={testId ? String(chain.ok) : undefined}>
+    <div className="space-y-3">
+      <div className={cn("flex items-center gap-2 text-ui", chain.ok ? "text-pass" : "text-fail")} data-testid={testId} data-ok={testId ? String(chain.ok) : undefined}>
         <Glyph sev={chain.ok ? "pass" : "fail"} />
-        {chain.ok ? "Hash chain verified end to end" : `Chain broken at seq ${chain.first_bad_seq ?? "?"}`}
+        <span className="font-semibold">{chain.ok ? `Hash chain verified end to end · ${chain.entries.length} entries` : `Chain broken at seq ${chain.first_bad_seq ?? "?"}`}</span>
       </div>
-      <div className="overflow-x-auto rounded border border-line">
-        <table className="w-full min-w-[30rem] text-left text-sm">
-          <thead className="text-xs uppercase text-muted">
-            <tr>
-              <th className="px-2 py-1.5">seq</th>
-              <th className="px-2 py-1.5">kind</th>
-              <th className="px-2 py-1.5">prev → entry</th>
-              <th className="px-2 py-1.5">ok</th>
+      <div className="max-h-[28rem] overflow-auto rounded-tag border border-line">
+        <table className="w-full min-w-[34rem] text-left font-mono text-[11.5px]">
+          <thead className="sticky top-0 bg-raised">
+            <tr className="label">
+              <th className="px-3 py-2 font-normal">seq</th>
+              <th className="px-3 py-2 font-normal">kind</th>
+              <th className="px-3 py-2 font-normal">prev → entry</th>
+              <th className="px-3 py-2 font-normal">ok</th>
             </tr>
           </thead>
           <tbody>
             {chain.entries.map((e) => (
-              <tr key={e.seq} className={cn("border-t border-line", !e.ok && "bg-fail/10")}>
-                <td className="px-2 py-1 font-mono text-xs">{e.seq}</td>
-                <td className="px-2 py-1 font-mono text-xs">{e.kind}</td>
-                <td className="px-2 py-1 font-mono text-xs">
-                  <span title={e.prev_hash}>{short(e.prev_hash)}</span> → <span title={e.entry_hash}>{short(e.entry_hash)}</span>{" "}
-                  <CopyButton text={e.entry_hash} />
+              <tr key={e.seq} className={cn("border-t border-line", !e.ok && "bg-fail/[0.08]")}>
+                <td className="px-3 py-1 text-faint">{e.seq}</td>
+                <td className="px-3 py-1 text-muted">{e.kind}</td>
+                <td className="px-3 py-1">
+                  <span className="text-faint" title={e.prev_hash}>
+                    {short(e.prev_hash)}
+                  </span>
+                  <span className="px-1.5 text-faint">→</span>
+                  <span className="text-fg" title={e.entry_hash}>
+                    {short(e.entry_hash)}
+                  </span>
                 </td>
-                <td className="px-2 py-1">
+                <td className="px-3 py-1">
                   <Glyph sev={e.ok ? "pass" : "fail"} />
                 </td>
               </tr>
@@ -429,49 +388,76 @@ function ChainTab({ runId, seq }: { runId: string; seq: number }) {
   return <ChainTable chain={data} testId="chain-ok" />;
 }
 
-/* ---------------------------------- Shell --------------------------------- */
+/* --------------------------------------------------------------- journal */
 
-export function EvidenceTabs({ runId, s, hasCert, focus }: { runId: string; s: RunStreamState; hasCert: boolean; focus: { seq: number; n: number } | null }) {
-  const [tab, setTab] = useState<EvidenceTab>("diff");
+function JournalTab({ s, onRaw }: { s: RunStreamState; onRaw: (title: string, v: unknown) => void }) {
+  return (
+    <ul className="max-h-[28rem] divide-y divide-line overflow-y-auto rounded-tag border border-line font-mono text-[11.5px]">
+      {s.events.map((e) => (
+        <li key={e.seq}>
+          <button type="button" onClick={() => onRaw(`${e.kind} · seq ${e.seq}`, e.payload)} className="grid w-full grid-cols-[3rem_9rem_1fr_auto] items-center gap-3 px-3 py-1 text-left hover:bg-white/[0.03]">
+            <span className="text-faint">{e.seq}</span>
+            <span className="text-muted">{e.kind}</span>
+            <span className="min-w-0 truncate text-faint">{JSON.stringify(e.payload).slice(0, 160)}</span>
+            <span className="text-faint" title={e.entry_hash}>
+              {short(e.entry_hash, 8)}
+            </span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/* ------------------------------------------------------------------ deck */
+
+export function ForensicDeck({
+  runId,
+  s,
+  hasCert,
+  terminal,
+  focus,
+  onFocus,
+  sel,
+}: {
+  runId: string;
+  s: RunStreamState;
+  hasCert: boolean;
+  terminal: boolean;
+  focus: { seq: number; n: number } | null;
+  onFocus: (key: string, gate: GateView | null) => void;
+  sel: string | null;
+}) {
+  const [tab, setTab] = useState<EvidenceTab>("timeline");
   useEffect(() => {
     if (focus) setTab("gates");
   }, [focus]);
   const [raw, setRaw] = useState<{ title: string; value: unknown } | null>(null);
   const patchN = Math.max(1, s.traps.length);
   return (
-    <div className="space-y-4">
+    <section className="pane" aria-label="Forensic deck">
       <Tabs
+        className="px-2"
         value={tab}
         onChange={setTab}
         tabs={[
-          { id: "diff", label: "Diff" },
+          { id: "timeline", label: "Timeline" },
           { id: "transcript", label: "Witness transcript", testId: "tab-witness" },
-          { id: "gates", label: `Gates (${s.gates.length})` },
-          { id: "cert", label: "Certificate", testId: "tab-certificate" },
-          { id: "chain", label: "Chain" },
+          { id: "gates", label: "Defense gates", count: s.gates.length },
+          { id: "cert", label: "DSSE certificate", testId: "tab-certificate" },
+          { id: "chain", label: "Hash chain", testId: "tab-chain" },
+          { id: "journal", label: "Raw journal", count: s.events.length },
         ]}
       />
-      {tab === "diff" ? <DiffTab runId={runId} key={s.traps.length} /> : null}
-      {tab === "transcript" ? <TranscriptTab runId={runId} patchN={patchN} /> : null}
-      {tab === "gates" ? <GatesTab focus={focus?.seq ?? null} gates={s.gates} onRaw={(title, value) => setRaw({ title, value })} /> : null}
-      {tab === "cert" ? <CertTab runId={runId} enabled={hasCert} tierLine={s.cert?.tier_line || null} /> : null}
-      {tab === "chain" ? <ChainTab runId={runId} seq={s.ended ? s.maxSeq : 0} /> : null}
-      <details className="rounded border border-line">
-        <summary className="cursor-pointer px-3 py-2 text-sm text-muted">Journal ({s.events.length} events) · raw JSON</summary>
-        <ul className="max-h-72 divide-y divide-line overflow-y-auto">
-          {s.events.map((e) => (
-            <li key={e.seq}>
-              <button type="button" onClick={() => setRaw({ title: `${e.kind} · seq ${e.seq}`, value: e.payload })} className="flex w-full items-center gap-2 px-3 py-1 text-left font-mono text-xs hover:bg-line/30">
-                <span className="w-10 text-muted">{e.seq}</span>
-                <span>{e.kind}</span>
-                <span className="ml-auto text-muted">{short(e.entry_hash, 8)}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      </details>
+      <div className="p-4">
+        {tab === "timeline" ? <Waterfall runId={runId} terminal={terminal} gates={s.gates} selectedKey={sel} onSelect={onFocus} /> : null}
+        {tab === "transcript" ? <TranscriptTab runId={runId} patchN={patchN} /> : null}
+        {tab === "gates" ? <GatesTab focus={focus?.seq ?? null} gates={s.gates} onRaw={(title, value) => setRaw({ title, value })} /> : null}
+        {tab === "cert" ? <CertTab runId={runId} enabled={hasCert} terminal={terminal} tierLine={s.cert?.tier_line || null} /> : null}
+        {tab === "chain" ? <ChainTab runId={runId} seq={s.ended ? s.maxSeq : 0} /> : null}
+        {tab === "journal" ? <JournalTab s={s} onRaw={(title, value) => setRaw({ title, value })} /> : null}
+      </div>
       {raw ? <RawDrawer title={raw.title} value={raw.value} onClose={() => setRaw(null)} /> : null}
-    </div>
+    </section>
   );
 }
-

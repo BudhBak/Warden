@@ -718,6 +718,43 @@ and the ABSTAIN outcome are unchanged. The test now asserts both modes (`repeat-
 - The token link uses the URL fragment: never sent to a server, stripped from the address bar on load and on
   hashchange.
 
+## Milestone 7: Dec 3–4 (console redesign; `web/` only, kernel/API/bench untouched). DONE
+The card stack became a full-height cockpit. Every `data-testid` and route that `tests/test_stack_live.py` drives is
+kept exactly once, and native `<select>`/`<details>` controls stay. Rules and tokens are in `docs/UI_DESIGN_SYSTEM.md`
+(written and locked before any component changed).
+
+### What changed
+- **Shell:** Space Grotesk + JetBrains Mono (`next/font`), tabular numbers everywhere, an obsidian palette with a
+  masked micro-grid and grain, one signal per meaning (emerald pass, crimson fail, amber quarantine/DETECT, cyan only
+  for the active beam). `geist` was removed.
+- **Run console:** command bar (verdict and raw FSM state update on every transition, elapsed clock), a 5-stage
+  pipeline (01 intake & baseline … 05 DSSE seal) with per-stage clocks, beam, strike pips, attempt and K9 counters,
+  and the raw FSM rail on demand. Below it: the task manifest at t=0, turning into the diff (gutters, Python tint,
+  QUARANTINED stamps, K9 pills) once a patch exists; a live kernel journal; Sandbox B against Sandbox C with the
+  smallest counterexample and the Why card; then a tabbed deck (timeline, Witness transcript, defense gates, DSSE
+  certificate with the in-browser seal, hash chain, raw journal).
+- **Attack Lab:** hero plus a live-agent launcher, 8 signature exploit tiles, and a threat matrix: task rows by
+  attack vector (test tampering, env/frame sniffing, lookup overfitting, boundary forgery, honest control), every
+  benchmark patch one click away.
+- **Tamper Lab (`/verify`):** browser and server verification side by side, an Ed25519 seal that shatters after a
+  1-byte flip, the JCS payload with the flipped byte marked, and a proof-coverage matrix (browser vs server, using the
+  real check names) with an explicit out-of-scope list. `/verify?latest=1` loads the newest certified run.
+- **Runs and benchmark:** a dense ledger with a verdict distribution bar; tier tiles with fill bars, p50/p95 phase
+  bars, ablation with added-latency bars, and per-patch phase bars.
+
+### Honest limits of the UI
+- The API exposes no source file, so the t=0 pane shows the task manifest (target, issue, adversary, mechanism,
+  expected catcher, baseline and holdout evidence as it arrives), not the target's source.
+- The Witness checks properties, not expected outputs, so the counterexample shows "must hold" against "got".
+- The assemble gate reports policy-blocked files in `denied` and test hunks in `quarantined`; the UI counts both.
+
+### M7 gates
+| Gate | Result |
+|---|---|
+| `npm run typecheck`, `lint` (0 warnings), `selfcheck`, `build` | all exit 0 |
+| Visual tour, Edge 1440×900 and 390×844 (mock-any, honest, conftest, Tamper Lab, benchmark, runs) | 0 console errors, 0 page errors, no horizontal scroll at 390 px |
+| `uv run pytest -q -p no:cacheprovider -m stack tests/test_stack_live.py` | 11 passed in 244 s; 0 orphan containers afterwards |
+
 ## Blockers / needs from the user
 - **No Neon DSN or `FLY_API_TOKEN`:** Postgres runs locally in Docker (`warden-pg`, port 54329).
 - **Claude CLI email exposure:** resolved in M5 by defaulting to `WARDEN_CLAUDE_CLI=0` (Groq only). Set `=1` to

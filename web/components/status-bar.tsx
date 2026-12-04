@@ -1,22 +1,24 @@
 "use client";
 
 import { useEffect } from "react";
-import { API_BASE } from "@/lib/api";
-import { api } from "@/lib/api";
+import { API_BASE, api } from "@/lib/api";
 import { cn } from "@/lib/util";
-import { Glyph, useAsync, type Sev } from "./primitives";
+import { useAsync, type Sev } from "./primitives";
+
+const DOT: Record<Sev, string> = { pass: "bg-pass", fail: "bg-fail", warn: "bg-warn", info: "bg-beam", skip: "bg-faint" };
 
 function Item({ sev, label, value, title, id }: { sev: Sev; label: string; value: string; title?: string; id?: string }) {
   const state = sev === "pass" ? "ok" : sev === "fail" ? "fail" : "warn";
   return (
-    <span className="inline-flex items-center gap-1 whitespace-nowrap" title={title} data-testid={id} data-state={state}>
-      <Glyph sev={sev} />
-      <span className="text-muted">{label}</span>
-      <span className={cn(sev === "fail" && "text-fail", sev === "warn" && "text-warn")}>{value}</span>
+    <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap" title={title} data-testid={id} data-state={state}>
+      <span aria-hidden className={cn("h-1.5 w-1.5 rounded-full", DOT[sev])} />
+      <span className="text-faint">{label}</span>
+      <span className={cn("text-muted", sev === "fail" && "text-fail", sev === "warn" && "text-warn")}>{value}</span>
     </span>
   );
 }
 
+/** Backend telemetry strip. Polls /api/health every 15 s. */
 export function StatusBar() {
   const { data, error, reload } = useAsync(() => api.health(), []);
   useEffect(() => {
@@ -25,8 +27,8 @@ export function StatusBar() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   return (
-    <div className="border-b border-line bg-panel/60" role="status" aria-label="API status" data-testid="status-bar">
-      <div className="mx-auto flex max-w-6xl flex-wrap gap-x-4 gap-y-1 px-4 py-1.5 font-mono text-[11px]">
+    <div className="border-t border-line" role="status" aria-label="API status" data-testid="status-bar">
+      <div className="mx-auto flex h-7 w-full max-w-shell items-center gap-x-4 overflow-x-auto px-4 font-mono text-[11px] md:px-6">
         {error && !data ? (
           <Item sev="fail" label="api" value={`offline at ${API_BASE}`} />
         ) : data ? (
@@ -41,10 +43,10 @@ export function StatusBar() {
             )}
             <Item id="status-auth" sev={data.auth === "token" ? "pass" : "warn"} label="auth" value={data.auth} />
             <Item id="status-live" sev={data.live_llm ? "pass" : "skip"} label="live LLM" value={data.live_llm ? "available" : "none"} />
-            <span className="ml-auto text-muted">v{data.version}</span>
+            <span className="ml-auto shrink-0 pl-4 text-faint">api {API_BASE.replace(/^https?:\/\//, "")} · v{data.version}</span>
           </>
         ) : (
-          <span className="text-muted">checking API…</span>
+          <span className="text-faint">checking API…</span>
         )}
       </div>
     </div>

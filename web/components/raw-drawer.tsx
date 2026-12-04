@@ -35,32 +35,35 @@ export function RawDrawer({ title, value, onClose }: { title: string; value: unk
     };
   }, [canon]);
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/60" onClick={onClose} role="presentation">
+    <div className="fixed inset-0 z-50 flex justify-end bg-black/70" onClick={onClose} role="presentation">
       <aside
         role="dialog"
         aria-label={title}
-        className="h-full w-full max-w-2xl overflow-y-auto border-l border-line bg-panel p-4"
+        className="h-full w-full max-w-2xl animate-arrive overflow-y-auto border-l border-line bg-raised p-4"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="truncate font-mono text-sm">{title}</h2>
-          <button type="button" onClick={onClose} className="rounded border border-line px-2 py-0.5 text-sm hover:border-muted">
+        <div className="flex items-center justify-between gap-2 border-b border-line pb-3">
+          <div className="min-w-0">
+            <div className="label">Raw evidence</div>
+            <h2 className="mt-1 truncate font-mono text-code text-fg">{title}</h2>
+          </div>
+          <button type="button" onClick={onClose} className="btn-ghost">
             Close
           </button>
         </div>
         <div className="mt-4 space-y-4">
           <div>
-            <div className="mb-1 text-xs text-muted">JSON payload</div>
+            <div className="label mb-1">JSON payload</div>
             <JsonBlock value={value} className="max-h-[40vh]" />
           </div>
           <div>
-            <div className="mb-1 flex items-center gap-2 text-xs text-muted">
+            <div className="label mb-1 flex items-center gap-2">
               JCS bytes (RFC 8785) <CopyButton text={canon} />
             </div>
-            <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded bg-bg p-3 font-mono text-[12px]">{canon}</pre>
+            <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-tag border border-line bg-canvas/60 p-3 font-mono text-code text-muted">{canon}</pre>
           </div>
-          <div className="text-sm">
-            {sha === undefined ? <span className="text-muted">hashing…</span> : sha ? <Digest value={sha} n={64} label="sha256" /> : <span className="text-muted">sha256 unavailable (needs a secure context)</span>}
+          <div className="text-ui">
+            {sha === undefined ? <span className="text-faint">hashing…</span> : sha ? <Digest value={sha} n={64} label="sha256" /> : <span className="text-faint">sha256 unavailable (needs a secure context)</span>}
           </div>
         </div>
       </aside>

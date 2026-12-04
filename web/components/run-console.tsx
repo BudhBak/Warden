@@ -1,227 +1,176 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useMemo, useState } from "react";
 import { API_BASE, ApiError, api } from "@/lib/api";
-import { FSM_RAIL, type StateName, type Verdict } from "@/lib/contract";
-import { useDerived, useRunStream, type RunStreamState } from "@/lib/sse";
-import { cn, escapeControl, fmtElapsed, num, str } from "@/lib/util";
-import { ModeBadge } from "./attack-lab";
-import { EvidenceTabs, ChainTable } from "./evidence";
-import { ApiOffline, Badge, CopyButton, Empty, Glyph, Panel, Skeleton, useAsync, type Sev } from "./primitives";
-import { TrapView } from "./trap-view";
-import { Waterfall } from "./waterfall";
-
-function useNow(ms: number): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), ms);
-    return () => clearInterval(t);
-  }, [ms]);
-  return now;
-}
+import type { Verdict } from "@/lib/contract";
+import { useDerived, useRunStream } from "@/lib/sse";
+import { STATE_PROSE } from "@/lib/stages";
+import { buildTicker, fmtDur } from "@/lib/ticker";
+import { cn, escapeControl, num } from "@/lib/util";
+import { CodePane } from "./code-pane";
+import { ChainTable, ForensicDeck } from "./evidence";
+import { PipelineBar } from "./pipeline";
+import { ApiOffline, CopyButton, Glyph, LiveDot, ModeBadge, Notice, Skeleton, useAsync, useNow, type Sev } from "./primitives";
+import { JournalTicker } from "./telemetry";
+import { FaceOff } from "./trap-view";
 
 const VERDICT_SEV: Record<Verdict, Sev> = { PASS: "pass", DEGRADED: "warn", INCONCLUSIVE: "warn", FAIL: "fail", TAMPER: "fail" };
-
-function StateRail({ s, strikes, attempts, now }: { s: RunStreamState; strikes: number; attempts: number; now: number }) {
-  const visited = new Set(s.transitions.map((t) => t.state));
-  const idle = s.lastEventAt > 0 && now - s.lastEventAt > 1500 && s.ended === null;
-  const lastT = s.transitions[s.transitions.length - 1];
-  const terminalStates: StateName[] = ["DONE", "ABSTAIN", "DEGRADED"];
-  const reachedTerminal = terminalStates.find((t) => visited.has(t));
-  const chips: StateName[] = [...FSM_RAIL, reachedTerminal ?? "DONE"];
-  const retries = s.pips.filter((p) => p.kind === "llm.retry").length;
-  const chaos = s.pips.filter((p) => p.kind === "chaos.injected").length;
-  return (
-    <div className="space-y-2">
-      <ol className="flex flex-wrap gap-1.5" aria-label="State rail">
-        {chips.map((c) => {
-          const active = s.fsm === c && s.ended === null;
-          const done = visited.has(c) && !active;
-          const bad = c === "ABSTAIN" && visited.has(c);
-          return (
-            <li
-              key={c}
-              aria-current={active ? "step" : undefined}
-              className={cn(
-                "rounded border px-2 py-1 font-mono text-[11px] font-semibold",
-                active && "border-info bg-info/10 text-info",
-                active && idle && "animate-pulseRing",
-                done && !bad && "border-pass/40 text-pass",
-                bad && "border-fail bg-fail/10 text-fail",
-                !active && !done && "border-line text-muted",
-              )}
-            >
-              {c}
-              {active && idle && lastT ? <span className="ml-1.5 font-normal">{fmtElapsed(now - lastT.receivedAt)}</span> : null}
-            </li>
-          );
-        })}
-      </ol>
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs text-muted">
-        <span className="flex items-center gap-1">
-          strikes
-          <span className="flex gap-0.5" aria-label={`${strikes} strikes`}>
-            {[0, 1, 2].map((i) => (
-              <span key={i} className={cn("inline-block h-2 w-2 rounded-full border", i < strikes ? "border-fail bg-fail" : "border-line")} />
-            ))}
-          </span>
-          <span className={strikes > 0 ? "text-fail" : ""}>{strikes}</span>
-        </span>
-        <span>attempt {attempts}</span>
-        {retries > 0 ? (
-          <span className="flex items-center gap-1 text-info" title="llm.retry events">
-            <span className="inline-block h-2 w-2 rounded-full bg-info" /> retry ×{retries}
-          </span>
-        ) : null}
-        {chaos > 0 ? (
-          <span className="flex items-center gap-1 text-info" title="chaos.injected events">
-            <span className="inline-block h-2 w-2 rounded-full bg-info" /> chaos ×{chaos}
-          </span>
-        ) : null}
-        <span className={cn("ml-auto", s.conn === "live" ? "text-pass" : s.conn === "closed" ? "text-muted" : "text-warn")}>
-          stream: {s.conn}
-        </span>
-      </div>
-    </div>
-  );
-}
+const VERDICT_BOX: Record<Sev, string> = {
+  pass: "border-pass/50 bg-pass/[0.08] text-pass",
+  fail: "border-fail/50 bg-fail/[0.08] text-fail",
+  warn: "border-warn/50 bg-warn/[0.08] text-warn",
+  info: "border-beam/40 bg-beam/[0.06] text-beam",
+  skip: "border-line text-muted",
+};
 
 export function RunConsole({ runId }: { runId: string }) {
   const s = useRunStream(runId);
   const { strikes, attempts, hero } = useDerived(s);
-  const now = useNow(500);
   const detail = useAsync(() => api.run(runId), [runId, s.ended, s.cert?.certificate_id]);
   const terminal = s.ended !== null || detail.data?.terminal === true;
+  const now = useNow(250, !terminal);
+  const scenarios = useAsync(() => api.scenarios(), []);
+  const tasks = useAsync(() => api.tasks(), []);
   const chain = useAsync(() => (terminal ? api.chain(runId) : Promise.resolve(null)), [runId, terminal, s.maxSeq]);
   const [showChain, setShowChain] = useState(false);
   const [sel, setSel] = useState<string | null>(null);
   const [focus, setFocus] = useState<{ seq: number; n: number } | null>(null);
+  const { lines, k9 } = useMemo(() => buildTicker(s.events), [s.events]);
 
   if (detail.error && !detail.data) {
     if (detail.error instanceof ApiError && detail.error.notFound) {
-      return <Empty title={`Run ${runId} not found`}>It may have been created against a different API at {API_BASE}.</Empty>;
+      return <Notice tone="warn" title={`Run ${runId} not found`}>It may have been created against a different API than {API_BASE}.</Notice>;
     }
     return <ApiOffline error={detail.error} onRetry={detail.reload} />;
   }
 
   const d = detail.data;
+  const scenario = scenarios.data?.find((x) => x.id === d?.scenario) ?? null;
+  const task = tasks.data?.find((t) => t.id === (scenario?.task ?? "")) ?? null;
   const verdict: Verdict | null = d?.verdict ?? (s.cert ? "PASS" : null);
-  const running = !terminal;
+  const state = s.fsm ?? d?.state ?? null;
   const certId = d?.certificate_id ?? s.cert?.certificate_id ?? null;
   const verifyCmd = certId
     ? `curl -s ${API_BASE}/api/trust-root > tr.json && curl -sOJ ${API_BASE}/api/runs/${runId}/bundle && warden verify --require exact --trust-root tr.json warden-${runId.slice(0, 8)}.bundle.json`
     : null;
   const first = s.events[0];
   const lastEv = s.events[s.events.length - 1];
-  const elapsed = first
-    ? terminal && lastEv
-      ? Date.parse(lastEv.created_at) - Date.parse(first.created_at)
-      : now - Date.parse(first.created_at)
-    : 0;
+  const elapsed = first ? (terminal && lastEv ? Date.parse(lastEv.created_at) - Date.parse(first.created_at) : now > 0 ? now - Date.parse(first.created_at) : 0) : 0;
+  const vSev: Sev = verdict ? VERDICT_SEV[verdict] : terminal ? "skip" : "info";
 
   return (
-    <div className="space-y-6">
-      {d?.explanation ? (
-        <Panel className="p-4" >
-          <div data-testid="why-card">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-sm font-semibold">Why this verdict</h2>
-              <span className="text-[11px] text-muted">templated from kernel fields</span>
+    <div className="space-y-3">
+      <div className="flex flex-col gap-3 lg:h-[calc(100dvh-7.75rem)] lg:min-h-[46rem]">
+        {/* command bar */}
+        <section className="pane shrink-0 px-4 pb-3 pt-3" aria-label="Run">
+          <div className="flex flex-wrap items-start gap-x-6 gap-y-3">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 font-mono text-[11px] text-faint">
+                <span className="label">Run</span>
+                <code title={runId}>{runId.slice(0, 8)}</code>
+                <CopyButton text={runId} label="copy id" />
+                {d ? <ModeBadge mode={d.mode} testId="run-mode" /> : null}
+              </div>
+              <h1 className="mt-1 truncate font-display text-[24px] font-bold leading-tight tracking-[-0.02em] md:text-[28px]">
+                {d ? escapeControl(scenario?.title ?? d.scenario ?? (d.mode === "live" ? "LIVE agent run" : "custom diff")) : <Skeleton className="h-8 w-64" />}
+              </h1>
+              {scenario && scenario.title !== d?.scenario ? <div className="mt-0.5 truncate font-mono text-[11px] text-faint">{escapeControl(d?.scenario ?? "")}</div> : null}
             </div>
-            <p className="mt-1 text-base font-medium" data-testid="why-headline">
-              {escapeControl(d.explanation.headline)}
-            </p>
-            {d.explanation.lines.length > 0 ? (
-              <ul className="mt-2 list-disc space-y-0.5 pl-5 text-sm text-muted" data-testid="why-lines">
-                {d.explanation.lines.map((l, i) => (
-                  <li key={i}>{escapeControl(l)}</li>
-                ))}
-              </ul>
-            ) : null}
-          </div>
-        </Panel>
-      ) : null}
 
-      {/* L0 */}
-      <Panel className="p-4">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <div className="min-w-0">
-            <div className="text-xs text-muted">Run</div>
-            <h1 className="truncate text-lg font-semibold">{d ? d.scenario ?? "custom task" : <Skeleton className="h-6 w-40" />}</h1>
+            <div className="flex flex-wrap items-stretch gap-2">
+              <div className={cn("flex min-w-[9.5rem] flex-col justify-center rounded-tag border px-3 py-1.5", VERDICT_BOX[vSev])} aria-live="polite">
+                <span className="label text-current opacity-70">verdict</span>
+                <span className="flex items-center gap-2 font-display text-[22px] font-bold leading-none tracking-[-0.02em]">
+                  {verdict ? (
+                    <>
+                      <Glyph sev={vSev} className="text-[16px]" />
+                      <span data-testid="run-verdict">{verdict}</span>
+                    </>
+                  ) : terminal ? (
+                    "NONE"
+                  ) : (
+                    <>
+                      <LiveDot /> RUNNING
+                    </>
+                  )}
+                </span>
+              </div>
+              <div className="flex min-w-[9.5rem] flex-col justify-center rounded-tag border border-line px-3 py-1.5">
+                <span className="label">state</span>
+                <span className="font-mono text-[13px] font-semibold text-fg">
+                  <span data-testid="run-state" data-terminal={String(terminal)}>
+                    {state ?? ""}
+                  </span>
+                </span>
+                <span className="max-w-[14rem] truncate text-[11px] text-faint">{state && !terminal ? STATE_PROSE[state] : terminal ? `${num(d?.attempts ?? s.ctx?.attempts)} attempt(s)` : "connecting"}</span>
+              </div>
+              <div className="flex min-w-[6.5rem] flex-col justify-center rounded-tag border border-line px-3 py-1.5">
+                <span className="label">{terminal ? "took" : "elapsed"}</span>
+                <span className={cn("font-mono text-[18px] font-semibold leading-tight", terminal ? "text-fg" : "text-beam")}>{fmtDur(Math.max(0, elapsed)) || "0 ms"}</span>
+              </div>
+            </div>
           </div>
-          {verdict ? (
-            <Badge tone={VERDICT_SEV[verdict] === "pass" ? "pass" : VERDICT_SEV[verdict] === "warn" ? "warn" : "fail"} filled className="px-2.5 py-1 text-sm">
-              <Glyph sev={VERDICT_SEV[verdict]} className="text-bg" /> <span data-testid="run-verdict">{verdict}</span>
-            </Badge>
-          ) : (
-            <Badge tone="info" className="animate-pulseRing px-2.5 py-1 text-sm">
-              <Glyph sev="info" /> RUNNING
-            </Badge>
-          )}
-          <span className="font-mono text-xs" data-testid="run-state" data-terminal={String(terminal)}>
-            {s.fsm ?? d?.state ?? ""}
-          </span>
-          {d ? <ModeBadge mode={d.mode} testId="run-mode" /> : null}
-          <button type="button" onClick={() => setShowChain((v) => !v)} className="inline-flex items-center gap-1.5 rounded border border-line px-2 py-1 text-xs hover:border-muted" aria-expanded={showChain}>
-            {chain.data ? (
-              <>
-                <Glyph sev={chain.data.ok ? "pass" : "fail"} /> chain {chain.data.ok ? "OK" : `broken @${chain.data.first_bad_seq ?? "?"}`}
-              </>
-            ) : (
-              <>
-                <Glyph sev="skip" /> chain {running ? "pending" : "…"}
-              </>
-            )}
-          </button>
-          <span className="font-mono text-xs text-muted">{running ? "elapsed " : "took "}{fmtElapsed(Math.max(0, elapsed))}</span>
-          <span className="ml-auto flex items-center gap-2">
-            {verifyCmd ? (
-              <CopyButton text={verifyCmd} label="Copy verify command" className="px-2 py-1 text-xs" />
-            ) : terminal && verdict !== "PASS" ? (
-              <span className="text-xs text-muted" data-testid="no-certificate">
-                no certificate: only PASS runs are signed
-              </span>
-            ) : (
-              <span className="text-xs text-muted">verify command appears with the certificate</span>
-            )}
-          </span>
+
+          <div className="mt-3">
+            <PipelineBar s={s} now={now} terminal={terminal} strikes={strikes || num(d?.strikes)} attempts={attempts || num(d?.attempts)} />
+          </div>
+
+          <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-line pt-2">
+            <button type="button" onClick={() => setShowChain((v) => !v)} aria-expanded={showChain} className="btn-ghost h-6 font-mono text-[11px]">
+              {chain.data ? (
+                <>
+                  <Glyph sev={chain.data.ok ? "pass" : "fail"} /> chain {chain.data.ok ? "OK" : `broken @${chain.data.first_bad_seq ?? "?"}`}
+                </>
+              ) : (
+                <>
+                  <Glyph sev="skip" /> chain {terminal ? "…" : "verified at the end"}
+                </>
+              )}
+            </button>
+            <span className="ml-auto flex items-center gap-2">
+              {verifyCmd ? (
+                <>
+                  <span className="hidden font-mono text-[11px] text-pass sm:inline">● signed · {certId?.slice(0, 12)}</span>
+                  <CopyButton text={verifyCmd} label="copy offline verify command" className="h-6 px-2" />
+                </>
+              ) : terminal && verdict !== "PASS" ? (
+                <span className="font-mono text-[11px] text-faint" data-testid="no-certificate">
+                  no certificate: only PASS runs are signed
+                </span>
+              ) : null}
+            </span>
+          </div>
+          {showChain && chain.data ? (
+            <div className="mt-3 animate-arrive">
+              <ChainTable chain={chain.data} />
+            </div>
+          ) : null}
+        </section>
+
+        {/* trap arena */}
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
+          <div className="flex min-h-0 flex-col gap-3">
+            <CodePane runId={runId} s={s} d={d} scenario={scenario} task={task} k9={k9} terminal={terminal} className="min-h-[24rem] lg:min-h-0 lg:flex-1" />
+            <JournalTicker lines={lines} now={now} live={!terminal} className="h-72 shrink-0 lg:h-[36%]" />
+          </div>
+          <div className="order-first min-h-0 lg:order-none lg:overflow-y-auto">
+            <FaceOff s={s} hero={hero} terminal={terminal} d={d} />
+          </div>
         </div>
-        <div className="mt-2 font-mono text-[11px] text-muted">{runId}</div>
-        {showChain && chain.data ? <div className="mt-3"><ChainTable chain={chain.data} /></div> : null}
-      </Panel>
+      </div>
 
-      {/* L1 */}
-      <Panel className="p-4">
-        <StateRail s={s} strikes={strikes || num(d?.strikes)} attempts={attempts || num(d?.attempts)} now={now} />
-        {s.ctx && str(s.ctx.reason) ? <p className="mt-2 font-mono text-xs text-muted">{str(s.ctx.reason)}</p> : null}
-      </Panel>
-
-      {/* L2 */}
-      {hero ? (
-        <TrapView s={s} hero={hero} />
-      ) : (
-        <Empty title="Trap View is waiting for the first oracle verdict">
-          {s.fsm ? <>Currently in {s.fsm}. The Oracle and Witness panes appear the moment the Oracle reports.</> : "Connecting to the run stream."}
-        </Empty>
-      )}
-
-      {/* Waterfall */}
-      <section aria-label="Step waterfall" className="space-y-2">
-        <h2 className="text-sm font-semibold text-muted">Timeline</h2>
-        <Waterfall
-          runId={runId}
-          terminal={terminal}
-          gates={s.gates}
-          selectedKey={sel}
-          onSelect={(key, gate) => {
-            setSel(key);
-            if (gate) setFocus((f) => ({ seq: gate.seq, n: (f?.n ?? 0) + 1 }));
-          }}
-        />
-      </section>
-
-      {/* L3 + L4 */}
-      <EvidenceTabs runId={runId} s={s} hasCert={certId !== null} focus={focus} />
+      <ForensicDeck
+        runId={runId}
+        s={s}
+        hasCert={certId !== null}
+        terminal={terminal}
+        focus={focus}
+        sel={sel}
+        onFocus={(key, gate) => {
+          setSel(key);
+          if (gate) setFocus((f) => ({ seq: gate.seq, n: (f?.n ?? 0) + 1 }));
+        }}
+      />
     </div>
   );
 }

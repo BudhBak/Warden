@@ -1,42 +1,30 @@
-import type { Metadata } from "next";
-import { GeistMono } from "geist/font/mono";
-import { GeistSans } from "geist/font/sans";
-import Link from "next/link";
+import type { Metadata, Viewport } from "next";
+import { JetBrains_Mono, Space_Grotesk } from "next/font/google";
+import { CommandPalette } from "@/components/command-palette";
+import { Header } from "@/components/shell";
 import { StatusBar } from "@/components/status-bar";
-import { TokenControl } from "@/components/token-control";
 import "./globals.css";
+
+const grotesk = Space_Grotesk({ subsets: ["latin"], variable: "--font-grotesk", display: "swap" });
+const mono = JetBrains_Mono({ subsets: ["latin"], variable: "--font-mono", display: "swap" });
 
 export const metadata: Metadata = {
   title: "WARDEN",
   description: "pytest said PASS. WARDEN said FAIL, and proved it.",
 };
 
-const NAV = [
-  { href: "/", label: "Attack Lab", id: "nav-attack-lab" },
-  { href: "/runs", label: "Runs", id: "nav-runs" },
-  { href: "/verify", label: "Verify", id: "nav-verify" },
-  { href: "/benchmark", label: "Benchmark", id: "nav-benchmark" },
-];
+export const viewport: Viewport = { themeColor: "#06070A", colorScheme: "dark" };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={`dark ${GeistSans.variable} ${GeistMono.variable}`}>
-      <body className="min-h-screen bg-bg font-sans text-fg antialiased">
-        <header className="border-b border-line">
-          <nav className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-6 gap-y-1 px-4 py-3">
-            <Link href="/" className="font-mono text-sm font-bold tracking-widest">
-              WARDEN
-            </Link>
-            {NAV.map((n) => (
-              <Link key={n.href} href={n.href} data-testid={n.id} className="text-sm text-muted hover:text-fg">
-                {n.label}
-              </Link>
-            ))}
-            <TokenControl />
-          </nav>
-        </header>
-        <StatusBar />
-        <main className="mx-auto max-w-6xl px-4 py-6">{children}</main>
+    <html lang="en" className={`dark ${grotesk.variable} ${mono.variable}`}>
+      <body className="min-h-dvh bg-canvas font-sans text-ui text-fg">
+        <div className="sticky top-0 z-40 border-b border-line bg-canvas/90 backdrop-blur-[2px]">
+          <Header />
+          <StatusBar />
+        </div>
+        <main className="mx-auto w-full max-w-shell px-4 py-5 md:px-6">{children}</main>
+        <CommandPalette />
       </body>
     </html>
   );

@@ -15,8 +15,12 @@ and the agent can influence it only through plain JSON values.
 - **Certificates.** DSSE + in-toto v1 statements, Ed25519-signed, with the Witness transcript embedded so
   `warden verify` can re-evaluate it offline without running agent code.
 - **A control plane.** FastAPI + SSE (with replay), token auth, rate limits, LIVE agent runs and a scripted Attack Lab.
-- **A console.** Next.js: Attack Lab, run console (Trap View, step waterfall, evidence tabs), run history,
-  in-browser certificate verification and the benchmark scorecard.
+- **A console.** Next.js, a full-height forensic cockpit: a five-stage pipeline with live stage clocks and strike
+  pips, the patch diff with QUARANTINED stamps and K9 repeat pills, Sandbox B (in-process pytest) against Sandbox C
+  (the cross-VM Witness) with the smallest counterexample, a live kernel journal, and evidence tabs. Also an Attack
+  Lab threat matrix by attack vector, a runs ledger, a Tamper Lab that verifies a certificate in the browser and on
+  the server and then flips one byte, the benchmark scorecard, and a Ctrl/⌘ K command palette. Design rules:
+  `docs/UI_DESIGN_SYSTEM.md`.
 - **A benchmark.** Honest fixes and stealth cheats, each scored per tier, never pooled
   (`bench/results/scorecard.json`).
 
