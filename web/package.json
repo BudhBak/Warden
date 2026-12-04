@@ -1,6 +1,7 @@
 {
   "name": "warden-web",
   "version": "0.4.0",
+  "description": "AI coding agents return mock.ANY and call it a fix. WARDEN calls it a counterexample: an isolated Witness sandbox, 14/14 stealth cheats caught, Ed25519 receipts you verify offline.",
   "private": true,
   "scripts": {
     "dev": "next dev",

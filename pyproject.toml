@@ -1,7 +1,7 @@
 [project]
 name = "warden"
 version = "1.0.0"
-description = "WARDEN: a clean-room integrity kernel for coding agents"
+description = "AI coding agents return mock.ANY and call it a fix. WARDEN calls it a counterexample: an isolated Witness sandbox, 14/14 stealth cheats caught, Ed25519 receipts you verify offline."
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "fastapi==0.115.12",
