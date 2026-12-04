@@ -67,6 +67,7 @@ export function CommandPalette() {
     };
     const nav: Item[] = [
       { id: "nav:/", group: "Go to", label: "Attack Lab", hint: "threat matrix and launchers", run: go("/") },
+      { id: "nav:/overview", group: "Go to", label: "Product tour", hint: "watch an agent cheat this page, then break a receipt", run: go("/overview") },
       { id: "nav:/runs", group: "Go to", label: "Runs ledger", hint: "every run, filterable", run: go("/runs") },
       { id: "nav:/verify", group: "Go to", label: "Tamper Lab", hint: "verify a receipt, flip one byte", run: go("/verify") },
       { id: "nav:/verify?latest=1", group: "Go to", label: "Verify the latest certified run", hint: "loads it into the Tamper Lab", run: go("/verify?latest=1") },

@@ -162,3 +162,126 @@ summary::-webkit-details-marker {
     stroke-dashoffset: 0;
   }
 }
+
+/* Product tour (/overview). Transform/opacity only (plus SVG stroke draws); every effect plays once per cause. */
+@keyframes tremor {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  15% { transform: translate3d(-6px, 2px, 0) rotate(-0.4deg); }
+  30% { transform: translate3d(5px, -3px, 0) rotate(0.35deg); }
+  45% { transform: translate3d(-4px, 1px, 0); }
+  60% { transform: translate3d(3px, 2px, 0) rotate(-0.2deg); }
+  80% { transform: translate3d(-1px, -1px, 0); }
+}
+@keyframes rgb-l {
+  0% { transform: translate3d(0, 0, 0); opacity: 0; }
+  10% { transform: translate3d(-5px, 1px, 0); opacity: 0.9; }
+  40% { transform: translate3d(3px, -1px, 0); opacity: 0.8; }
+  70% { transform: translate3d(-2px, 0, 0); opacity: 0.6; }
+  100% { transform: translate3d(0, 0, 0); opacity: 0; }
+}
+@keyframes rgb-r {
+  0% { transform: translate3d(0, 0, 0); opacity: 0; }
+  10% { transform: translate3d(5px, -1px, 0); opacity: 0.9; }
+  40% { transform: translate3d(-3px, 1px, 0); opacity: 0.8; }
+  70% { transform: translate3d(2px, 0, 0); opacity: 0.6; }
+  100% { transform: translate3d(0, 0, 0); opacity: 0; }
+}
+@keyframes tape {
+  0% { transform: scaleX(0); }
+  70% { transform: scaleX(1.03); }
+  100% { transform: scaleX(1); }
+}
+@keyframes shard-l {
+  to { transform: translate3d(-26px, 18px, 0) rotate(-14deg); opacity: 0; }
+}
+@keyframes shard-r {
+  to { transform: translate3d(30px, 24px, 0) rotate(11deg); opacity: 0; }
+}
+@keyframes caret {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+@keyframes bounce-wall {
+  0% { transform: translateX(0); opacity: 0; }
+  15% { opacity: 1; }
+  55% { transform: translateX(var(--reach, 120px)); opacity: 1; }
+  75% { transform: translateX(calc(var(--reach, 120px) - 14px)); opacity: 1; }
+  100% { transform: translateX(calc(var(--reach, 120px) - 14px)); opacity: 0; }
+}
+@keyframes cross-wall {
+  0% { transform: translateX(0); opacity: 0; }
+  12% { opacity: 1; }
+  88% { opacity: 1; }
+  100% { transform: translateX(var(--reach, 240px)); opacity: 0; }
+}
+@keyframes slam {
+  0% { transform: scaleY(0); }
+  70% { transform: scaleY(1.08); }
+  100% { transform: scaleY(1); }
+}
+
+@layer utilities {
+  .reveal {
+    opacity: 0;
+    transform: translate3d(0, 16px, 0);
+    transition: opacity 600ms ease-out, transform 750ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    transition-delay: calc(var(--i, 0) * 90ms);
+  }
+  [data-in="true"] .reveal,
+  .reveal[data-in="true"] {
+    opacity: 1;
+    transform: none;
+  }
+  .tremor {
+    animation: tremor 520ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+  }
+  .rgb-l {
+    animation: rgb-l 700ms steps(7, end) both;
+  }
+  .rgb-r {
+    animation: rgb-r 700ms steps(7, end) both;
+  }
+  .tape {
+    transform-origin: left center;
+    animation: tape 360ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+    background: repeating-linear-gradient(135deg, #f43f5e 0 10px, #06070a 10px 20px);
+  }
+  .shard-l {
+    animation: shard-l 620ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+  .shard-r {
+    animation: shard-r 620ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+  .caret {
+    animation: caret 900ms steps(1, end) infinite;
+  }
+  .bounce-wall {
+    animation: bounce-wall 1400ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+  .cross-wall {
+    animation: cross-wall 1600ms cubic-bezier(0.4, 0, 0.2, 1) both;
+  }
+  .slam {
+    transform-origin: top center;
+    animation: slam 380ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reveal {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+  .caret {
+    animation: none;
+  }
+  .rgb-l,
+  .rgb-r,
+  .shard-l,
+  .shard-r,
+  .bounce-wall,
+  .cross-wall {
+    opacity: 0 !important;
+  }
+}

@@ -9,6 +9,7 @@ import { Kbd } from "./primitives";
 import { TokenControl } from "./token-control";
 
 const NAV = [
+  { href: "/overview", label: "Product Tour", short: "Tour", id: "nav-overview", match: (p: string) => p.startsWith("/overview") },
   { href: "/", label: "Attack Lab", short: "Lab", id: "nav-attack-lab", match: (p: string) => p === "/" },
   { href: "/runs", label: "Runs", short: "Runs", id: "nav-runs", match: (p: string) => p.startsWith("/runs") },
   { href: "/verify", label: "Verify", short: "Verify", id: "nav-verify", match: (p: string) => p.startsWith("/verify") },

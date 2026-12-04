@@ -336,6 +336,9 @@ export function AttackLab() {
         <div className="flex flex-col justify-end gap-4 py-2 lg:py-6">
           <div className="label flex items-center gap-2">
             <LiveDot still tone="fail" /> Attack Lab
+            <Link href="/overview" className="ml-2 rounded-tag border border-line2 px-1.5 py-0.5 normal-case tracking-normal text-muted transition-colors hover:border-fg/40 hover:text-fg" data-testid="lab-tour-link">
+              New here? Take the 90-second product tour →
+            </Link>
           </div>
           <h1 className="max-w-3xl font-display text-[34px] font-bold leading-[1.05] tracking-[-0.03em] md:text-[44px]">
             pytest said <span className="text-pass">PASS</span>.<br className="hidden sm:block" /> WARDEN said <span className="text-fail">FAIL</span>, and proved it.

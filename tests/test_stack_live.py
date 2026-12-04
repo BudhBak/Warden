@@ -344,6 +344,23 @@ def test_command_palette_opens_filters_and_navigates(page: Any) -> None:
     assert dialog.count() == 0
 
 
+def test_overview_tour_contains_the_hijack_and_the_receipt_fails_closed(page: Any) -> None:
+    page.goto(WEB)
+    _tid(page, "nav-overview").click()
+    page.wait_for_url(f"{WEB}/overview", timeout=15_000)
+    _tid(page, "hijack-run").click()
+    page.wait_for_selector('[data-testid="hijack-stage"][data-phase="contained"]', timeout=20_000)
+    assert "clamp(15, 0, 10)" in _tid(page, "hijack-counterexample").inner_text()
+    assert _tid(page, "hijack-word").get_attribute("data-verdict") == "FAIL"
+    assert _tid(page, "hijack-badge").get_attribute("data-state") == "fail"
+    assert "PASSED" not in page.title()  # the agent's tab-title hijack is undone
+    _tid(page, "overview-receipt").scroll_into_view_if_needed()
+    page.wait_for_selector('[data-testid="overview-receipt"][data-state="valid"]', timeout=15_000)
+    _tid(page, "overview-flip").click()
+    page.wait_for_selector('[data-testid="overview-receipt"][data-state="broken"]', timeout=15_000)
+    assert _tid(page, "overview-seal-state").inner_text().strip() == "FAILS CLOSED"
+
+
 @pytest.mark.live
 def test_live_agent_run(page: Any) -> None:
     """A real LLM Patcher (Groq unless the Claude CLI is enabled) on a bench task, end to end through the console."""
