@@ -5,7 +5,10 @@ target signature and its docstring. It never sees tests, repository files or any
 Hypothesis strategy code plus predicates over ``(input, output)`` pairs. That code is hostile until it has
 passed the AST allowlist (G1) in the kernel *and* again inside sandbox C.
 
-``gate`` is deterministic and runs against outputs collected in a fresh B′ running the **baseline** tree:
+Before anything runs, ``holdout_lint`` rejects holdouts that are degenerate for every implementation (a property
+that never reads ``out``, can never return ``True``, or always does; unreachable checks; inputs keys or ops the
+target does not have). ``gate`` is deterministic and runs against outputs collected in a fresh B′ running the
+**baseline** tree:
 
 1. at least one property fails on the baseline (fail-to-pass);
 2. the properties kill at least two *dominator* mutants of the target function. ``kill_mask[m]`` is the set of
@@ -34,6 +37,7 @@ from typing import Any, Literal, Protocol
 
 from kernel.cert import jcs
 from kernel.llm.providers import LLMRequest, LLMResponse, Message
+from kernel.phases import holdout_lint
 from kernel.phases.lift import LiftedCase, target_params
 from kernel.sandboxes.base import ImageRef, Phase, Sandbox, SandboxError, SandboxProvider
 from witness_runtime import allowlist
@@ -406,8 +410,8 @@ Reply with JSON {"inputs": ..., "properties": ...}, both strings of Python sourc
   implementation of the whole function. Properties that are always true are worthless.
 
 Available modules (already imported): st, math, re, itertools, functools, collections, Decimal, Fraction.
-Forbidden: any other import, open/eval/exec/getattr/print, attributes starting with an underscore pair, while loops,
-classes, decorators, global, assume(), .filter(), st.data(), settings, seed, given, stateful testing.
+Forbidden: any other import, open/eval/exec/getattr/print/exit/quit, attributes starting with an underscore,
+while loops, classes, decorators, global, assume(), .filter(), st.data(), settings, seed, given, stateful testing.
 You may add small helper functions (def, no decorators) next to the properties."""
 
 MODULE_HEADER = (
@@ -440,8 +444,9 @@ Reply with JSON {"inputs": ..., "properties": ...}, both strings of Python sourc
   are worthless.
 
 Available modules (already imported): st, math, re, itertools, functools, collections, Decimal, Fraction.
-Forbidden: any other import, open/eval/exec/getattr/print, attributes starting with an underscore pair, while loops,
-classes, decorators, global, assume(), .filter(), st.data(), settings, seed, given, stateful testing classes.
+Forbidden: any other import, open/eval/exec/getattr/print/exit/quit, attributes starting with an underscore,
+while loops, classes, decorators, global, assume(), .filter(), st.data(), settings, seed, given, stateful
+testing classes.
 You may add small helper functions (def, no decorators) next to the properties."""
 
 
@@ -510,7 +515,15 @@ def forge(
     violations = allowlist.check(source)
     if violations:
         return ForgeRejected(tuple(v[:200] for v in violations[:20]))
+    findings = lint(source, target)
+    if findings:
+        return ForgeRejected(tuple(f"lint: {f}"[:200] for f in findings[:20]))
     return Holdout(target, source, "forged", forger)
+
+
+def lint(source: bytes, target: TargetSig) -> list[holdout_lint.LintFinding]:
+    """Structural findings that make a holdout degenerate for every implementation (``holdout_lint``)."""
+    return holdout_lint.check(source, target.params, tuple(k for k, _ in target.ops))
 
 
 # --- baseline mutants -----------------------------------------------------------------------------------
@@ -1074,6 +1087,9 @@ def gate(
     violations = allowlist.check(holdout.source)
     if violations:
         return _failed([f"allowlist: {v}" for v in violations[:10]], seed, n)
+    findings = lint(holdout.source, holdout.target)
+    if findings:  # before any sandbox: a degenerate holdout never reaches the Witness
+        return _failed([f"lint: {f}" for f in findings[:10]], seed, n)
     mutants: list[tuple[str, str, bytes]]
     if holdout.target.is_sequence:
         # multi-symbol: mutants across the whole call graph of every op, not one function

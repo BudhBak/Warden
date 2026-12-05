@@ -15,6 +15,8 @@ acceptable. It never executes the source.
 from __future__ import annotations
 
 import ast
+import importlib
+import types
 
 MAX_SOURCE_BYTES = 32_768
 MAX_PROPS = 8
@@ -31,6 +33,11 @@ BANNED_MODULES = frozenset({"os", "sys", "io", "subprocess", "importlib", "ctype
 BANNED_CALLS = frozenset({
     "open", "exec", "eval", "compile", "getattr", "setattr", "delattr", "__import__", "globals", "locals",
     "vars", "input", "breakpoint", "print", "assume", "target", "dir", "type", "object", "memoryview",
+    # Leaving the process or raising past ``except Exception``: a property that raised SystemExit for one output
+    # killed the evaluator in C, and an evaluation crash is a Witness RED, so a prompt-injected Forger could turn a
+    # correct patch into a FAIL. (evaluate._call also catches BaseException, as a second layer.)
+    "exit", "quit", "help", "copyright", "credits", "license", "SystemExit", "KeyboardInterrupt", "GeneratorExit",
+    "BaseException", "BaseExceptionGroup",
 })
 STATEFUL_NAMES = frozenset({"RuleBasedStateMachine", "rule", "initialize", "invariant", "precondition", "Bundle"})
 BANNED_ATTRS = frozenset({
@@ -39,6 +46,14 @@ BANNED_ATTRS = frozenset({
 })
 BANNED_ATTR_PREFIXES = ("gi_", "cr_", "ag_", "f_")
 BROAD_EXCEPTIONS = frozenset({"Exception", "BaseException"})
+# Allowed modules hold other modules as plain attributes (``re.enum``, ``fractions.sys``, ``collections._sys``,
+# ``fractions.operator``): ``re.enum.sys.modules["os"]`` reached os in sandbox C through a chain whose head was
+# allowed. So a module may only be used as ``module.attr``, and every chain rooted at one is resolved against the
+# real module: reaching any module outside this set is a violation.
+REACHABLE_MODULES = ALLOWED_MODULES | {"collections.abc"}
+# Names the evaluator pre-binds (witness_runtime.evaluate / kernel MODULE_HEADER) even without an import line.
+PREBOUND_MODULES = {"st": "hypothesis.strategies", "math": "math", "re": "re", "itertools": "itertools",
+                    "functools": "functools", "collections": "collections"}
 
 
 def _dotted(node: ast.expr) -> str | None:
@@ -52,10 +67,55 @@ def _dotted(node: ast.expr) -> str | None:
     return None
 
 
+def _module(name: str) -> types.ModuleType | None:
+    try:
+        return importlib.import_module(name)
+    except ImportError:  # pragma: no cover - every allowed module is installed in the kernel and in C
+        return None
+
+
 class _Gate(ast.NodeVisitor):
     def __init__(self) -> None:
         self.violations: list[str] = []
         self.hypothesis_aliases: set[str] = set()
+        self.modules: dict[str, str] = dict(PREBOUND_MODULES)  # local name -> module it is bound to
+        self.attr_heads: set[int] = set()  # ids of Name nodes that are the head of an attribute chain
+
+    def collect(self, tree: ast.AST) -> None:
+        """First pass: module bindings (so use before the import line is judged too) and attribute heads."""
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+                self.attr_heads.add(id(node.value))
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name in REACHABLE_MODULES:
+                        bound = alias.asname or alias.name.split(".")[0]
+                        self.modules[bound] = alias.name if alias.asname else alias.name.split(".")[0]
+            elif isinstance(node, ast.ImportFrom) and node.module in REACHABLE_MODULES and not node.level:
+                mod = _module(node.module)
+                for alias in node.names:
+                    if isinstance(getattr(mod, alias.name, None), types.ModuleType):
+                        self.modules[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+
+    def check_chain(self, node: ast.Attribute) -> None:
+        """A chain rooted at a module: no step may reach a module outside REACHABLE_MODULES."""
+        parts: list[str] = []
+        cur: ast.expr = node
+        while isinstance(cur, ast.Attribute):
+            parts.append(cur.attr)
+            cur = cur.value
+        if not (isinstance(cur, ast.Name) and cur.id in self.modules):
+            return
+        obj: object = _module(self.modules[cur.id])
+        path = self.modules[cur.id]
+        for attr in reversed(parts):
+            obj = getattr(obj, attr, None)
+            path = f"{path}.{attr}"
+            if obj is None:
+                return
+            if isinstance(obj, types.ModuleType) and obj.__name__ not in REACHABLE_MODULES:
+                self.bad(node, f"{path} reaches module {obj.__name__!r}, which is not on the allowlist")
+                return
 
     def bad(self, node: ast.AST, msg: str) -> None:
         self.violations.append(f"line {getattr(node, 'lineno', 0)}: {msg}")
@@ -89,10 +149,18 @@ class _Gate(ast.NodeVisitor):
                     self.bad(node, f"unbounded itertools.{alias.name}")
                 elif alias.name in BANNED_ATTRS | BANNED_CALLS | STATEFUL_NAMES:
                     self.bad(node, f"import of banned name {alias.name!r}")
+                elif alias.name.startswith("_"):
+                    self.bad(node, f"import of private name {alias.name!r}")
+                else:
+                    sub = getattr(_module(mod), alias.name, None)
+                    if isinstance(sub, types.ModuleType) and sub.__name__ not in REACHABLE_MODULES:
+                        self.bad(node, f"'from {mod} import {alias.name}' reaches module {sub.__name__!r}")
         self.generic_visit(node)
 
     # --- names and attributes ---
     def visit_Name(self, node: ast.Name) -> None:
+        if node.id in self.modules and isinstance(node.ctx, ast.Load) and id(node) not in self.attr_heads:
+            self.bad(node, f"module {node.id!r} may only be used as {node.id}.<name>, not as a value")
         if node.id.startswith("__"):
             self.bad(node, f"dunder name {node.id!r}")
         elif node.id in BANNED_CALLS:
@@ -104,8 +172,11 @@ class _Gate(ast.NodeVisitor):
     def visit_Attribute(self, node: ast.Attribute) -> None:
         attr = node.attr
         dotted = _dotted(node)
+        self.check_chain(node)
         if attr.startswith("__"):
             self.bad(node, f"dunder attribute {attr!r}")
+        elif attr.startswith("_"):
+            self.bad(node, f"private attribute {attr!r}")
         elif attr in BANNED_ATTRS:
             self.bad(node, f"banned attribute {attr!r}")
         elif attr.startswith(BANNED_ATTR_PREFIXES):
@@ -215,6 +286,7 @@ def check(source: bytes) -> list[str]:
     except (SyntaxError, ValueError, RecursionError) as exc:  # ValueError: null bytes
         return [f"does not parse: {type(exc).__name__}: {str(exc)[:120]}"]
     gate = _Gate()
+    gate.collect(tree)
     gate.visit(tree)
     return gate.violations + _shape(tree)
 

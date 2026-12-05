@@ -483,7 +483,7 @@ def step(ctx: RunCtx, event: Ev, payload: Mapping[str, Any] | None = None) -> Tr
     if ctx.state in TERMINAL_STATES:
         raise IllegalTransition(ctx.state, event, "terminal state")
     if event is Ev.CERTIFY_DECIDE and "worst" not in p:
-        raise IllegalTransition(ctx.state, event, "payload.worst (from patch_verdicts) is required")
+        raise IllegalTransition(ctx.state, event, "payload.worst (from run_patch_verdicts) is required")
     candidates = [r for r in TABLE if _matches(r, ctx.state, event)]
     live = [r for r in candidates if r.guard(ctx, p)]
     if not live:

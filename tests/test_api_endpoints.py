@@ -562,3 +562,10 @@ def test_an_unhandled_500_keeps_its_cors_headers(api_db: WardenDB, tmp_path: Pat
     assert r.status_code == 500
     assert r.json() == {"error": {"code": "internal", "message": "internal error"}}
     assert r.headers.get("access-control-allow-origin") == origin
+
+
+@pytest.mark.parametrize("path", ["/api/verify", "/api/verify/tamper", "/api/runs", "/api/tasks/pricing/preview"])
+def test_a_deeply_nested_body_is_a_client_error_not_a_server_crash(client: TestClient, path: str) -> None:
+    body = '{"envelope":' + "[" * 50_000 + "]" * 50_000 + "}"
+    r = client.post(path, content=body, headers={"content-type": "application/json"})
+    assert 400 <= r.status_code < 500, (r.status_code, r.text[:300])

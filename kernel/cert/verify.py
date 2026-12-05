@@ -93,7 +93,60 @@ def _reject_constant(text: str) -> Any:
     raise ValueError(f"non-finite constant {text!r}")
 
 
+_MISSING = object()
+
+
+def _dig(obj: object, *keys: str) -> object:
+    """``obj[k1][k2]...`` through JSON objects only; ``_MISSING`` where a level is absent or not an object (a signed
+    statement's shape is attacker-chosen whenever the trust root is: never ``.get`` on an unchecked value)."""
+    for k in keys:
+        if not isinstance(obj, Mapping) or k not in obj:
+            return _MISSING
+        obj = obj[k]
+    return obj
+
+
+def _subject_sha256(doc: Mapping[str, Any], name: str) -> object:
+    """The first ``subject`` entry named ``name``: its ``digest.sha256``, or ``_MISSING``. Malformed entries are
+    skipped and the first match wins, exactly as in the browser verifier (``web/lib/browser-verify.ts``)."""
+    subjects = doc.get("subject")
+    if not isinstance(subjects, list):
+        return _MISSING
+    for s in subjects:
+        if isinstance(s, Mapping) and s.get("name") == name:
+            return _dig(s, "digest", "sha256")
+    return _MISSING
+
+
+MAX_STATEMENT_DEPTH = 64  # a real statement nests about 6 deep; the browser verifier enforces the same bound
+
+
+def _depth_ok(raw: bytes) -> None:
+    """Bound the nesting on the raw bytes *before* the recursive decoder runs: a signed ``[[[[...`` would otherwise
+    raise RecursionError out of ``json.loads`` (a crash, not a failed step)."""
+    depth, in_str, esc = 0, False, False
+    for b in raw:
+        if in_str:
+            if esc:
+                esc = False
+            elif b == 0x5C:
+                esc = True
+            elif b == 0x22:
+                in_str = False
+        elif b == 0x22:
+            in_str = True
+        elif b in (0x5B, 0x7B):
+            depth += 1
+            if depth > MAX_STATEMENT_DEPTH:
+                raise ValueError(f"nesting deeper than {MAX_STATEMENT_DEPTH}")
+        elif b in (0x5D, 0x7D):
+            depth -= 1
+
+
 def parse_strict(raw: bytes) -> Any:
+    """The signed statement, parsed once: strict UTF-8, no BOM, no duplicate keys, no floats or non-finite constants,
+    integers of at most 4300 digits, nesting at most 64. ``web/lib/browser-verify.ts`` (``parseStrict``) mirrors it."""
+    _depth_ok(raw)
     return json.loads(raw.decode("utf-8"), object_pairs_hook=_no_dups, parse_float=_reject_float,
                       parse_constant=_reject_constant)
 
@@ -155,11 +208,11 @@ def verify(envelope: Mapping[str, Any], *, trust_root: TrustRoot, transcript: Ma
     rep.statement = doc
     add("statement", True, "_type + predicateType inside signed bytes")
 
-    subjects = {s.get("name"): s.get("digest", {}) for s in doc.get("subject", []) if isinstance(s, dict)}
     if patch_diff is None:
         add("subject", None, "skipped: no patch.diff supplied")
     else:
-        want = subjects.get("patch.diff", {}).get("sha256")
+        want = _subject_sha256(doc, "patch.diff")
+        want = None if want is _MISSING else want
         got = hashlib.sha256(patch_diff).hexdigest()
         add("subject", got == want, "patch.diff sha256 matches" if got == want else
             f"patch.diff sha256 mismatch: {got[:16]}… vs signed {str(want)[:16]}…")
@@ -170,11 +223,14 @@ def verify(envelope: Mapping[str, Any], *, trust_root: TrustRoot, transcript: Ma
     elif not isinstance(br, dict):
         add("blast_radius", False, "blastRadius is not an object")
     else:
-        tree = subjects.get("tree", {}).get("sha256")
-        br_ok, br_detail = check_blast_radius(br, tree if isinstance(tree, str) else None)
-        add("blast_radius", br_ok, br_detail)
+        tree = _subject_sha256(doc, "tree")
+        if not isinstance(tree, str):  # without it nothing binds postTree to the signed tree
+            add("blast_radius", False, "no signed tree subject for the blast-radius record to describe")
+        else:
+            br_ok, br_detail = check_blast_radius(br, tree)
+            add("blast_radius", br_ok, br_detail)
 
-    signed_t = (pred.get("witnessTranscript") or {}).get("digest", {}).get("sha256")
+    signed_t = _dig(pred, "witnessTranscript", "digest", "sha256")
     if transcript is None:
         add("transcript", None, "skipped: no transcript supplied")
         add("witness_reeval", None, "skipped: no transcript supplied")
@@ -185,7 +241,7 @@ def verify(envelope: Mapping[str, Any], *, trust_root: TrustRoot, transcript: Ma
         add("transcript", False, f"transcript is not JCS-canonicalisable: {exc}")
         add("witness_reeval", None, "skipped: transcript failed")
         return rep
-    if signed_t is None or got_t != signed_t:
+    if got_t != signed_t:
         add("transcript", False, "transcript digest mismatch")
         add("witness_reeval", None, "skipped: transcript failed")
         return rep
@@ -199,24 +255,34 @@ def verify(envelope: Mapping[str, Any], *, trust_root: TrustRoot, transcript: Ma
 def reevaluate(transcript: Mapping[str, Any], predicate: Mapping[str, Any]) -> tuple[bool, str]:
     """Re-run the Witness predicates offline over the signed (inputs, outputs) and compare."""
     from witness_runtime import evaluate as ev
+    from witness_runtime import strictjson as sj
 
     try:
-        src = base64.b64decode(str(transcript["holdout"]), validate=True)
-        n = int(transcript["n"])
-        inputs = list(transcript["inputs"])[:n]
-        lifted = list(transcript.get("liftedCases", []))
-        records = list(transcript["outputs"])
+        holdout, n, all_inputs = transcript["holdout"], transcript["n"], transcript["inputs"]
+        lifted, records = transcript.get("liftedCases", []), transcript["outputs"]
+        if not isinstance(holdout, str) or not all(isinstance(x, list) for x in (all_inputs, lifted, records)):
+            raise TypeError("holdout must be a string; inputs, liftedCases and outputs must be lists")
+        if type(n) is not int or not 0 <= n <= len(all_inputs):
+            raise ValueError(f"n must be an integer count of at most {len(all_inputs)} inputs")
+        src = base64.b64decode(holdout, validate=True)
+        inputs = all_inputs[:n]
     except (KeyError, TypeError, ValueError, binascii.Error) as exc:
-        return False, f"transcript lacks re-evaluation material: {exc}"
+        return False, f"transcript lacks re-evaluation material: {str(exc)[:160]}"
     if not records:
         return False, "transcript has no outputs (the Witness never got agent values back)"
+    try:  # the same record rules the kernel applied to B′'s stream (shape, index order, exc_type enum, sizes)
+        checked = sj.parse_outputs(b"\n".join(sj.dumps(r) for r in records), len(records))
+    except (sj.StrictJSONError, TypeError, ValueError) as exc:
+        return False, f"transcript outputs are not well-formed harness records: {str(exc)[:120]}"
+    if checked != records:
+        return False, "transcript outputs are not in index order"
     try:
         result = ev.evaluate(src, inputs, records, lifted)
     except (ev.HoldoutInvalid, ValueError) as exc:
         return False, f"re-evaluation failed: {str(exc)[:160]}"
     if result["results"] != transcript.get("results") or result["lifted"] != transcript.get("lifted"):
         return False, "re-evaluated predicate results differ from the signed transcript"
-    signed = predicate.get("tiers", {}).get("exact", {}).get("witness", {}).get("result")
+    signed = _dig(predicate, "tiers", "exact", "witness", "result")
     recomputed = "PASSED" if result["all_true"] else "FAILED"
     if signed != recomputed:
         return False, f"signed witness result {signed!r} but offline re-evaluation says {recomputed}"

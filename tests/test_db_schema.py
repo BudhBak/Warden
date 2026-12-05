@@ -23,7 +23,8 @@ from kernel.db.conn import (
 from kernel.db.migrate import MigrationError, migrate
 from tests.conftest import WardenDB
 
-TABLES = {"runs", "patch_verdicts", "steps", "chain_head", "events", "certificates", "checkpoints"}
+TABLES = {"runs", "patch_verdicts", "run_patch_verdicts", "steps", "chain_head", "events", "certificates",
+          "checkpoints"}
 
 TRICKY_STRINGS = [
     "",
@@ -88,6 +89,7 @@ def test_all_guard_triggers_are_enable_always(admin_conn: Conn) -> None:
     assert by_table["certificates"] == {"certificates_no_mutation", "certificates_no_truncate"}
     assert by_table["chain_head"] == {"chain_head_guard", "chain_head_no_truncate"}
     assert {"checkpoints", "patch_verdicts", "steps"} <= by_table.keys()
+    assert by_table["run_patch_verdicts"] == {"run_patch_verdicts_guard", "run_patch_verdicts_no_truncate"}
 
 
 @pytest.mark.db
@@ -99,7 +101,7 @@ def test_app_privileges_are_least_privilege(admin_conn: Conn) -> None:
         assert row is not None
         return bool(row["ok"])
 
-    for t in ("runs", "steps", "patch_verdicts"):
+    for t in ("runs", "steps", "patch_verdicts", "run_patch_verdicts"):
         assert has(t, "SELECT") and has(t, "INSERT") and has(t, "UPDATE")
         assert not has(t, "DELETE") and not has(t, "TRUNCATE")
     for t in ("events", "certificates", "checkpoints"):

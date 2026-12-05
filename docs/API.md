@@ -95,7 +95,9 @@ still verify under `--require exact`.
 
 ### Payloads the console relies on
 - `fsm.transition`: `{row, from, to, event, actions: [{kind, arg}], ctx, evidence}`. Row `6r` is a repeat
-  short-circuit (K9), with `evidence.repeat_of` and `evidence.prior_worst`.
+  short-circuit (K9), with `evidence.repeat_of` and `evidence.prior_worst` (the worst verdict *this run* recorded for
+  the digest). `patch.diff_emitted` adds `history_worst` once the digest has any: its worst verdict across all runs,
+  evidence only (it never decides this run, THREAT_MATRIX row 22).
 - `gate.result`: `{gate, tier, step, …}`. `assemble` adds `ok, scan, denied`; `oracle` adds `event, nodes`;
   `holdout` adds `ok, origin, dominators`; `witness` adds `event, lifted, failures, smallest_failing,
   transcript_sha256, perturbation`; `specificity` adds `score, mutants, killed, ms`; `critic` adds

@@ -85,7 +85,7 @@ def build() -> str:
     iid = image_id()
     if iid is None or not iid.startswith("sha256:"):
         raise SystemExit("built image has no sha256 id")
-    DIGEST_FILE.write_text(iid + "\n", encoding="utf-8")
+    DIGEST_FILE.write_text(iid + "\n", encoding="utf-8", newline="\n")
     return iid
 
 
@@ -94,7 +94,7 @@ def ensure_image(*, force: bool = False) -> str:
     if not force and image_id() is not None and image_label() == runtime_hash():
         iid = image_id()
         assert iid is not None
-        DIGEST_FILE.write_text(iid + "\n", encoding="utf-8")
+        DIGEST_FILE.write_text(iid + "\n", encoding="utf-8", newline="\n")
         return iid
     return build()
 

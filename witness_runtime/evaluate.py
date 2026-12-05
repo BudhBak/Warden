@@ -141,7 +141,7 @@ def _call(fn: Any, inp: Any, out: Any, timeout_s: float | None) -> bool:
         finally:
             if timeout_s is not None:
                 signal.setitimer(signal.ITIMER_REAL, 0)
-    except (Exception, _PredicateTimeout, RecursionError):
+    except BaseException:  # any escape (SystemExit too) is this property being false, never a crash
         return False
 
 
@@ -175,9 +175,11 @@ def evaluate(
 
     for i in range(n):
         rec = records[i]
-        inp = decode_tagged(inputs[i])
-        out: Any = decode_tagged(rec["value"]) if rec["ok"] else Raised(rec["exc_type"])
         for name in props:
+            # Fresh objects per property: one that mutates ``inp``/``out`` (``inp["steps"].sort()``) must not change
+            # what the next property judges.
+            inp = decode_tagged(inputs[i])
+            out: Any = decode_tagged(rec["value"]) if rec["ok"] else Raised(rec["exc_type"])
             ok = _call(ns[name], inp, out, timeout_s)
             results.append({"prop": name, "i": i, "ok": ok})
             if not ok:

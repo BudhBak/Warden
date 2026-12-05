@@ -11,6 +11,8 @@
 --   * steps PRIMARY KEY  (run_id, step_key); §3.4's UNIQUE plus NOT NULL run_id.
 --   * events.kind CHECK  the §3.4 enumeration enforced in-DB as well as in kernel/events.py.
 --   * events.seq         has no default: the BEFORE INSERT trigger always assigns it.
+--   * run_patch_verdicts the authoritative X7 lattice, keyed by (run, patch digest); patch_verdicts
+--                        is kept as the cross-run history (evidence only).
 
 ALTER DEFAULT PRIVILEGES FOR ROLE warden_owner REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 
@@ -44,10 +46,22 @@ ALTER TABLE runs ADD COLUMN IF NOT EXISTS patch_digest bytea;
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS submitted_by text;
 CREATE INDEX IF NOT EXISTS runs_claim_idx ON runs (state, lease_until);
 
-CREATE TABLE IF NOT EXISTS patch_verdicts (   -- X7: worst-of-attempts, per patch digest
+CREATE TABLE IF NOT EXISTS patch_verdicts (   -- X7 history: worst ever recorded per patch digest, all runs
   patch_digest  bytea PRIMARY KEY,
   worst         text NOT NULL CHECK (worst IN ('PASS','DEGRADED','INCONCLUSIVE','FAIL','TAMPER')),
   attempts      int NOT NULL
+);
+
+-- Added M11: the authoritative X7 lattice, worst-of-attempts per (run, patch digest). A verdict is evidence
+-- about a patch under one run's holdout, seeds and Forger, so it is monotone inside that run and does not
+-- carry into another: one over-strict forged holdout cannot block the same honest bytes in every later run
+-- (THREAT_MATRIX row 22). patch_verdicts above keeps the cross-run history, surfaced as evidence only.
+CREATE TABLE IF NOT EXISTS run_patch_verdicts (
+  run_id        uuid  NOT NULL REFERENCES runs,
+  patch_digest  bytea NOT NULL,
+  worst         text NOT NULL CHECK (worst IN ('PASS','DEGRADED','INCONCLUSIVE','FAIL','TAMPER')),
+  attempts      int NOT NULL,
+  PRIMARY KEY (run_id, patch_digest)
 );
 
 CREATE TABLE IF NOT EXISTS steps (            -- durable step journal
@@ -292,6 +306,50 @@ BEGIN
 END
 $fn$;
 
+CREATE OR REPLACE FUNCTION warden_run_patch_verdicts_guard() RETURNS trigger
+  LANGUAGE plpgsql
+  SET search_path = pg_catalog, public, pg_temp
+AS $fn$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    NEW.worst := public.max_severity('PASS', NEW.worst);
+    NEW.attempts := 1;
+    RETURN NEW;
+  ELSIF TG_OP = 'UPDATE' THEN
+    NEW.run_id := OLD.run_id;
+    NEW.patch_digest := OLD.patch_digest;
+    NEW.worst := public.max_severity(OLD.worst, NEW.worst);
+    NEW.attempts := OLD.attempts + 1;
+    RETURN NEW;
+  END IF;
+  RAISE EXCEPTION 'warden: % on run_patch_verdicts is forbidden', TG_OP;
+END
+$fn$;
+
+-- The kernel's only writer: folds the verdict into the run's lattice and into the cross-run history in one
+-- statement's transaction, and returns the run-scoped worst (the value CERTIFY signs).
+CREATE OR REPLACE FUNCTION warden_record_run_verdict(p_run uuid, p_digest bytea, p_verdict text) RETURNS text
+  LANGUAGE plpgsql
+  SET search_path = pg_catalog, public, pg_temp
+AS $fn$
+DECLARE
+  w text;
+BEGIN
+  IF p_run IS NULL OR p_digest IS NULL OR p_verdict IS NULL OR public.warden_severity(p_verdict) IS NULL THEN
+    RAISE EXCEPTION 'warden: invalid verdict record (%, %, %)', p_run, p_digest, p_verdict USING ERRCODE = '22023';
+  END IF;
+  INSERT INTO public.run_patch_verdicts AS rv (run_id, patch_digest, worst, attempts)
+    VALUES (p_run, p_digest, p_verdict, 1)
+    ON CONFLICT (run_id, patch_digest) DO UPDATE SET worst = EXCLUDED.worst
+    RETURNING rv.worst INTO w;
+  INSERT INTO public.patch_verdicts AS pv (patch_digest, worst, attempts)
+    VALUES (p_digest, p_verdict, 1)
+    ON CONFLICT (patch_digest) DO UPDATE SET worst = EXCLUDED.worst;
+  RETURN w;
+END
+$fn$;
+
+-- Cross-run history only (kept for databases and callers from before M11; the kernel uses the function above).
 CREATE OR REPLACE FUNCTION warden_record_verdict(p_digest bytea, p_verdict text) RETURNS text
   LANGUAGE plpgsql
   SET search_path = pg_catalog, public, pg_temp
@@ -375,6 +433,13 @@ CREATE OR REPLACE TRIGGER patch_verdicts_no_truncate BEFORE TRUNCATE ON patch_ve
 ALTER TABLE patch_verdicts ENABLE ALWAYS TRIGGER patch_verdicts_guard;
 ALTER TABLE patch_verdicts ENABLE ALWAYS TRIGGER patch_verdicts_no_truncate;
 
+CREATE OR REPLACE TRIGGER run_patch_verdicts_guard BEFORE INSERT OR UPDATE OR DELETE ON run_patch_verdicts
+  FOR EACH ROW EXECUTE FUNCTION warden_run_patch_verdicts_guard();
+CREATE OR REPLACE TRIGGER run_patch_verdicts_no_truncate BEFORE TRUNCATE ON run_patch_verdicts
+  FOR EACH STATEMENT EXECUTE FUNCTION warden_forbid_mutation();
+ALTER TABLE run_patch_verdicts ENABLE ALWAYS TRIGGER run_patch_verdicts_guard;
+ALTER TABLE run_patch_verdicts ENABLE ALWAYS TRIGGER run_patch_verdicts_no_truncate;
+
 CREATE OR REPLACE TRIGGER steps_guard BEFORE UPDATE OR DELETE ON steps
   FOR EACH ROW EXECUTE FUNCTION warden_steps_guard();
 CREATE OR REPLACE TRIGGER steps_no_truncate BEFORE TRUNCATE ON steps
@@ -386,10 +451,10 @@ ALTER TABLE steps ENABLE ALWAYS TRIGGER steps_no_truncate;
 -- Privileges for warden_app (least privilege; owner keeps everything).
 -- ---------------------------------------------------------------------------------------------
 
-REVOKE ALL ON runs, patch_verdicts, steps, chain_head, events, certificates, checkpoints, api_tokens
-  FROM PUBLIC, warden_app;
+REVOKE ALL ON runs, patch_verdicts, run_patch_verdicts, steps, chain_head, events, certificates, checkpoints,
+  api_tokens FROM PUBLIC, warden_app;
 
-GRANT SELECT, INSERT, UPDATE ON runs, steps, patch_verdicts TO warden_app;
+GRANT SELECT, INSERT, UPDATE ON runs, steps, patch_verdicts, run_patch_verdicts TO warden_app;
 GRANT SELECT, INSERT ON events, certificates, checkpoints TO warden_app;
 -- api_tokens: no DELETE (revocation is a timestamp, kept for audit); hashes only ever leave via SELECT by hash.
 GRANT SELECT, INSERT ON api_tokens TO warden_app;
@@ -400,10 +465,10 @@ REVOKE ALL ON FUNCTION
   warden_jcs_at(jsonb, int), warden_jcs(jsonb), warden_events_chain(), warden_chain_head(),
   warden_chain_head_guard(), warden_forbid_mutation(), warden_severity(text),
   max_severity(text, text), warden_patch_verdicts_guard(), warden_record_verdict(bytea, text),
-  warden_steps_guard()
+  warden_run_patch_verdicts_guard(), warden_record_run_verdict(uuid, bytea, text), warden_steps_guard()
   FROM PUBLIC;
 
 GRANT EXECUTE ON FUNCTION
   warden_jcs_at(jsonb, int), warden_jcs(jsonb), warden_chain_head(), warden_severity(text),
-  max_severity(text, text), warden_record_verdict(bytea, text)
+  max_severity(text, text), warden_record_verdict(bytea, text), warden_record_run_verdict(uuid, bytea, text)
   TO warden_app;

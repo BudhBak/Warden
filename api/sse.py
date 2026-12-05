@@ -2,8 +2,9 @@
 
 The stream is a replay of the Postgres journal followed by a 250 ms poll tail, so it needs no NOTIFY and every
 reconnect (``Last-Event-ID: <run_id>:<seq>`` or ``?after=<seq>``) resumes losslessly. The generator owns its own
-database connection, runs every query in a worker thread (the event loop never blocks on Postgres) and closes the
-connection in ``finally``, which Starlette triggers by cancelling the response task when the client disconnects.
+database connection, runs every query in a worker thread (the event loop never blocks on Postgres) and releases the
+connection in ``finally``, which Starlette triggers by cancelling the response task when the client disconnects (the
+close waits for a query still running in its worker thread: see ``_release``).
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 import time
 from collections.abc import AsyncIterator, Callable
 from typing import Final
@@ -64,14 +66,39 @@ def _poll(conn: Conn, run_id: UUID, after: int) -> tuple[str, list[events.Event]
         return str(row["state"]), events.backlog(conn, run_id, after, BATCH)
 
 
+def _close_when_idle(conn: Conn, busy: threading.Lock) -> None:
+    with busy:
+        conn.close()
+
+
+def _release(conn: Conn, busy: threading.Lock) -> None:
+    """Close ``conn`` once no poll is using it. Cancelling ``await asyncio.to_thread(_poll, ...)`` (a client
+    disconnect) does not stop the worker thread, and closing a libpq connection under a running query is a
+    use-after-free (an access violation in the M11 coverage run). Idle: close now. Busy: a helper thread closes it
+    as soon as the in-flight query returns, so the event loop never blocks on Postgres."""
+    if busy.acquire(blocking=False):
+        try:
+            conn.close()
+        finally:
+            busy.release()
+    else:
+        threading.Thread(target=_close_when_idle, args=(conn, busy), name="sse-close", daemon=True).start()
+
+
 async def stream(dsn: str, run_id: UUID, after: int, *, poll_s: float = 0.25, keepalive_s: float = 15.0,
                  clock: Callable[[], float] = time.time) -> AsyncIterator[str]:
     conn = await asyncio.to_thread(connect, dsn, autocommit=True, retries=1)
+    busy = threading.Lock()
+
+    def poll(after: int) -> tuple[str, list[events.Event]]:
+        with busy:
+            return _poll(conn, run_id, after)
+
     try:
         yield OPENING
         last_sent = time.monotonic()
         while True:
-            state, batch = await asyncio.to_thread(_poll, conn, run_id, after)
+            state, batch = await asyncio.to_thread(poll, after)
             for ev in batch:
                 yield frame(ev)
                 after = ev.seq
@@ -87,4 +114,4 @@ async def stream(dsn: str, run_id: UUID, after: int, *, poll_s: float = 0.25, ke
                 last_sent = time.monotonic()
             await asyncio.sleep(poll_s)
     finally:
-        conn.close()
+        _release(conn, busy)

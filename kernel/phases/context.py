@@ -190,6 +190,16 @@ while _data:
 '''
 
 
+def pytest_launcher(nonce: str) -> str:
+    """The pytest dress's entry point, shaped like pytest's own console script (``bin/pytest``).
+
+    It writes the start marker to the real stderr *before* pytest installs output capture and before any agent code
+    is imported, so the marker cannot be retracted. (It used to be a ``started`` file in /tmp, which agent code could
+    delete afterwards to turn its own context divergence into a "dress did not start" infra result.)"""
+    return (f"import os\nimport sys\n\nos.write(2, {nonce.encode()!r})\nfrom pytest import console_main\n\n"
+            "sys.exit(console_main())\n")
+
+
 def pytest_script(spec: str, root: str, nonce: str, out_dir: str, label: str = "cases") -> str:
     """A real test module: the calls run inside a pytest test, under genuine ``_pytest`` frames."""
     return f'''{_HEADER}
@@ -203,8 +213,6 @@ OUT = {out_dir!r}
 {_RECORD_FN}
 
 os.makedirs(OUT, exist_ok=True)
-with open(os.path.join(OUT, "started"), "w") as fh:
-    fh.write({nonce!r})
 
 
 def test_{label}():
@@ -298,8 +306,8 @@ def run_dress(
             label = _label(spec)
             test_name = f"test_{label}.py"
             sb.upload_tree({test_name: pytest_script(spec, root, nonce, out_dir, label).encode(),
-                            "cases.json": inputs_raw}, base)
-            argv = [*env, "HOME=/nonexistent", "python", "-B", "-m", "pytest", "-q",
+                            "bin/pytest": pytest_launcher(nonce).encode(), "cases.json": inputs_raw}, base)
+            argv = [*env, "HOME=/nonexistent", "python", "-B", f"{base}/bin/pytest", "-q",
                     "-p", "no:cacheprovider", "-c", "/dev/null", "--rootdir", base, f"{base}/{test_name}"]
     except SandboxError as exc:
         out.infra = f"{name} upload failed: {type(exc).__name__}"
@@ -315,13 +323,12 @@ def run_dress(
         _stdout_records(out, res.stdout, nonce, n_calls, res.exit_code, res.timed_out)
         return out
     # pytest: the records travel through a file; read it back with a second, agent-free exec
+    out.started = nonce.encode() in res.stderr  # written by the launcher before capture and before agent code
     try:
-        started = sb.run(["cat", f"{out_dir}/started"], timeout_s=20).stdout
         body = sb.run(["cat", f"{out_dir}/records.jsonl"], timeout_s=20, max_output=8 * 1024 * 1024)
     except SandboxError as exc:
         out.started, out.error = True, f"sandbox died ({type(exc).__name__})"
         return out
-    out.started = started == nonce.encode()
     if res.timed_out:
         out.started, out.error = True, "wall-clock timeout"
     elif not out.started:

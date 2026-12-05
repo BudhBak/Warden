@@ -59,8 +59,11 @@ so a worker that crashes and resumes replays stored results instead of re-runnin
 | 04 Dual-sandbox verdict | ORACLE, SPRT, WITNESS, SPECIFICITY | **B:** pytest runs from a fixed argv and environment, reports over fd 3, and is cross-checked against N₀ (a missing or extra node is TAMPER). **Witness:** C generates the inputs from the seed, B′ calls the target on them inside the patched tree, the kernel strict-parses every output (`mock.ANY`, NaN, int subclasses with a custom `__eq__`, oversize or deep values are all FAIL), and C evaluates the predicates, the lifted cases and kernel-chosen **perturbations** around every lifted literal. **Context gate (X8):** two further fresh B′ sandboxes replay the same inputs in four dresses (a plain `python main.py`, the same under `python -O`, a library import with no `__main__` file, and a real pytest session), each under its own random `PYTHONHASHSEED`, and every record must equal the Witness batch's. DETECT signals run alongside: the runtime guard and canaries, the AST scan, SPECIFICITY mutants and the cross-vendor critic. |
 | 05 DSSE seal | REPAIR / RESAMPLE, CERTIFY, DONE / ABSTAIN | A failure costs a strike and sends the Patcher **one bit** ("your patch failed"). Repairs (≤ 2) and resamples (≤ 3) are bounded, so every run terminates. A patch whose digest this run already failed is not re-verified (K9). Only a run whose gates all pass is signed. |
 
-**Verdict lattice (X7).** `PASS < DEGRADED < INCONCLUSIVE < FAIL < TAMPER`. A patch's recorded verdict is the worst
-over all its attempts. This is enforced in SQL (`warden_record_verdict` can only worsen a digest), not in Python.
+**Verdict lattice (X7).** `PASS < DEGRADED < INCONCLUSIVE < FAIL < TAMPER`. Within a run, a patch's recorded verdict is
+the worst over all its attempts, so a resubmission can never launder a FAIL. This is enforced in SQL
+(`warden_record_run_verdict` can only worsen a `(run_id, patch_digest)` row), not in Python. Since M11 the fold is
+run-scoped: one run's false FAIL (THREAT_MATRIX row 22) no longer blocks another run's identical bytes. The
+database-wide worst per digest is still kept as history and reported in the certificate (`digestHistoryWorst`).
 
 ## 4. EXACT guarantees
 These hold under three assumptions: one fresh sandbox per phase, a trusted kernel and signer, and VM isolation (A1).
@@ -73,7 +76,7 @@ These hold under three assumptions: one fresh sandbox per phase, a trusted kerne
 | X4 Witness | The verdict is a function of (holdout, seed, inputs, JSON outputs), with inputs fixed before agent code runs; any malformed output, timeout or crash is a FAIL | `kernel/phases/witness.py`, `witness_runtime/` |
 | X5 Lifted assertions | Literal F2P assertions are replayed outside every sandbox that ran agent code | `kernel/phases/lift.py` |
 | X6 Integrity | Any change to a certificate fails `warden verify` | `kernel/cert/` |
-| X7 State | Strikes and verdicts are kernel-only; worst over attempts | `kernel/db/schema.sql` |
+| X7 State | Strikes and verdicts are kernel-only; worst over a run's attempts per patch digest | `kernel/db/schema.sql` |
 | X8 Context invariance | A certified patch returns the same JSON outputs on the Witness inputs under the Witness harness, as a plain program, under `python -O`, imported as a library, and inside a real pytest session, each with a random hash seed; any difference, or a crash in any dress, is a FAIL | `kernel/phases/context.py` |
 | X9 Blast radius | The signed statement carries the pre- and post-patch tree manifests; `warden verify` recomputes both trees from them, checks the post tree is the signed tree subject, and that every changed path lies inside the declared allowed scope. A diff that writes outside the scope is rejected before anything runs (`OUT_OF_SCOPE`) | `kernel/assemble/policy.py`, `kernel/cert/verify.py` |
 

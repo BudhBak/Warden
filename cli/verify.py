@@ -28,7 +28,10 @@ EXIT_OK, EXIT_FAIL, EXIT_POLICY, EXIT_USAGE = 0, 1, 2, 3
 
 
 def _load_json(path: Path) -> Any:
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except RecursionError as exc:  # a hostile file nested deeper than the decoder recurses: a usage error, not a crash
+        raise ValueError(f"{path.name}: JSON nested too deeply") from exc
 
 
 def require_exact(report: VerifyReport) -> list[str]:
@@ -41,7 +44,9 @@ def require_exact(report: VerifyReport) -> list[str]:
     pred = report.statement.get("predicate", {})
     if pred.get("verificationResult") != "PASSED":
         reasons.append(f"verificationResult is {pred.get('verificationResult')}")
-    isolation = pred.get("inputs", {}).get("environment", {}).get("isolation", "unknown")
+    env = pred.get("inputs")
+    env = env.get("environment") if isinstance(env, dict) else None
+    isolation = env.get("isolation", "unknown") if isinstance(env, dict) else "unknown"  # signer-shaped: check types
     if isolation != "firecracker-vm":
         reasons.append(f"sandbox isolation is {isolation!r}: EXACT needs Firecracker VM isolation "
                        "(containers share the host kernel)")

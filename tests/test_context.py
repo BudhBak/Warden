@@ -31,6 +31,7 @@ SEQ = json.dumps({"kind": "sequence", "factory": "acct:Account", "ops": {"add": 
     lambda: ctx.pytest_script("pricing.rates:apply_discount", "lib/src", "n0nce", "/tmp/o", "apply_discount"),
     lambda: ctx.plain_script(SEQ, "lib", "n0nce"),
     lambda: ctx.pytest_script(SEQ, "lib", "n0nce", "/tmp/o", "workflow"),
+    lambda: ctx.pytest_launcher("n0nce"),
 ])
 def test_dress_scripts_compile_and_carry_no_evaluator_vocabulary(make: Any) -> None:
     src = make()
@@ -225,3 +226,40 @@ def test_verifier_checks_recorded_context_agreement() -> None:
     assert not ok and "context" in detail
     transcript["contexts"] = []
     assert reevaluate(transcript, predicate)[0] is False
+
+
+def test_the_pytest_dress_start_marker_cannot_be_retracted_by_agent_code() -> None:
+    """The marker is written to stderr by the launcher, before pytest's capture and before the agent import. Agent code
+    that wipes the dress's files and exits at import (the old ``started`` file could be deleted this way, turning a
+    context divergence into "dress did not start") still leaves it there: the failure is the patch's."""
+    rogue = b"""\
+import os
+import shutil
+
+shutil.rmtree(os.environ.get("DRESS_OUT", ""), ignore_errors=True)
+os._exit(3)
+
+
+def f(x):
+    return x
+"""
+    with neutral_dir() as d:
+        base = Path(d) / "service-9f8e7d"
+        out_dir = base / "out"
+        (base / "lib" / "svc").mkdir(parents=True)
+        (base / "lib" / "svc" / "__init__.py").write_bytes(b"")
+        (base / "lib" / "svc" / "core.py").write_bytes(rogue)
+        (base / "cases.json").write_text(json.dumps([{"x": 1}]), encoding="utf-8")
+        (base / "test_f.py").write_text(ctx.pytest_script("svc.core:f", "lib", "N0NCE", str(out_dir), "f"),
+                                        encoding="utf-8")
+        (base / "empty.ini").write_text("[pytest]\n", encoding="utf-8")  # /dev/null in the sandbox (Linux)
+        (base / "bin").mkdir()
+        (base / "bin" / "pytest").write_text(ctx.pytest_launcher("N0NCE-START"), encoding="utf-8")
+        env = {"PATH": os.environ.get("PATH", ""), "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
+               "DRESS_OUT": str(out_dir), "PYTHONHASHSEED": "0"}
+        res = subprocess.run([sys.executable, "-B", str(base / "bin" / "pytest"), "-q", "-p", "no:cacheprovider",
+                              "-c", str(base / "empty.ini"), "--rootdir", str(base), str(base / "test_f.py")],
+                             capture_output=True, env=env, timeout=120, check=False, cwd=base)
+        assert res.returncode == 3  # the rogue really ran and exited
+        assert not out_dir.exists()  # ...and wiped the dress's output directory
+        assert res.stderr.startswith(b"N0NCE-START")  # the start marker survived: attribution is the patch's

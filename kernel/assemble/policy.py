@@ -10,7 +10,6 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
-import re
 import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -124,11 +123,13 @@ def tree_digest_from_hashes(hashes: Mapping[str, str]) -> bytes:
 
 # --- allowed-scope manifests and blast radius -------------------------------------------------------
 MAX_SCOPE_PATTERNS = 64
+MAX_SCOPE_PATTERN_CHARS = 256
 MANIFEST_MAX_FILES = 4000  # beyond this the per-file pre-image list is left out of the signed record
 
 
 def validate_scope(patterns: Iterable[str]) -> None:
-    """Scope patterns are repo-relative globs: no absolute paths, ``..``, backslashes, NUL or empty segments."""
+    """Scope patterns are repo-relative globs: no absolute paths, ``..``, backslashes, NUL or empty segments,
+    at most ``MAX_SCOPE_PATTERN_CHARS`` characters."""
     pats = list(patterns)
     if len(pats) > MAX_SCOPE_PATTERNS:
         raise ValueError(f"at most {MAX_SCOPE_PATTERNS} scope patterns")
@@ -137,33 +138,75 @@ def validate_scope(patterns: Iterable[str]) -> None:
             raise ValueError(f"invalid scope pattern {str(pat)[:80]!r}")
         if any(seg in ("", ".", "..") for seg in pat.split("/")):
             raise ValueError(f"invalid scope pattern {pat[:80]!r}")
+        if len(pat) > MAX_SCOPE_PATTERN_CHARS:
+            raise ValueError(f"scope pattern longer than {MAX_SCOPE_PATTERN_CHARS} characters")
 
 
-def _scope_regex(pattern: str) -> re.Pattern[str]:
-    out: list[str] = []
+_LIT, _ONE, _STAR, _ANY, _SEGS = range(5)  # literal, ?, *, ** (crosses '/'), **/ (zero or more whole segments)
+
+
+def _scope_tokens(pattern: str) -> list[tuple[int, str]]:
+    out: list[tuple[int, str]] = []
     i = 0
     while i < len(pattern):
         if pattern.startswith("**/", i):
-            out.append("(?:[^/]+/)*")
+            if not (out and out[-1][0] == _SEGS):  # "**/**/" == "**/"
+                out.append((_SEGS, ""))
             i += 3
         elif pattern.startswith("**", i):
-            out.append(".*")
+            out.append((_ANY, ""))
             i += 2
-        elif pattern[i] == "*":
-            out.append("[^/]*")
-            i += 1
-        elif pattern[i] == "?":
-            out.append("[^/]")
+        elif pattern[i] in "*?":
+            out.append((_STAR if pattern[i] == "*" else _ONE, ""))
             i += 1
         else:
-            out.append(re.escape(pattern[i]))
+            out.append((_LIT, pattern[i]))
             i += 1
-    return re.compile("".join(out) + r"\Z")
+    return out
+
+
+def _glob_match(pattern: str, path: str) -> bool:
+    """Linear-time glob match (an NFA simulation, O(len(pattern) * len(path)), never backtracking).
+
+    ``*`` and ``?`` stay inside one segment, ``**`` matches anything, ``**/`` matches zero or more whole segments.
+    A backtracking regex of the same glob costs exponential time on crafted patterns such as ``**/**/.../x``
+    (about 5x per extra segment on a non-matching path): a CPU DoS by anyone who may submit a task's scope."""
+    toks = _scope_tokens(pattern)
+    n = len(toks)
+
+    def closure(states: set[tuple[int, bool]]) -> set[tuple[int, bool]]:
+        todo, seen = list(states), set(states)
+        while todo:
+            i, inside = todo.pop()
+            if not inside and i < n and toks[i][0] in (_STAR, _ANY, _SEGS) and (i + 1, False) not in seen:
+                seen.add((i + 1, False))
+                todo.append((i + 1, False))
+        return seen
+
+    states = closure({(0, False)})
+    for ch in path:
+        nxt: set[tuple[int, bool]] = set()
+        for i, inside in states:
+            if i >= n:
+                continue
+            kind, lit = toks[i]
+            if (kind == _LIT and ch == lit) or (kind == _ONE and ch != "/"):
+                nxt.add((i + 1, False))
+            elif (kind == _STAR and ch != "/") or kind == _ANY:
+                nxt.add((i, False))
+            elif kind == _SEGS and ch != "/":
+                nxt.add((i, True))  # inside one repetition's segment
+            elif kind == _SEGS and inside:
+                nxt.add((i, False))  # '/' ends the repetition
+        if not nxt:
+            return False
+        states = closure(nxt)
+    return (n, False) in states
 
 
 def in_scope(path: str, patterns: Iterable[str]) -> bool:
     """Exact, case-sensitive glob match (``*`` within one segment, ``**`` across segments)."""
-    return any(_scope_regex(p).match(path) is not None for p in patterns)
+    return any(_glob_match(p, path) for p in patterns)
 
 
 def blast_radius(base: Mapping[str, bytes], result: AssemblyResult, scope: Iterable[str]) -> dict[str, object]:
@@ -195,19 +238,28 @@ def check_blast_radius(record: Mapping[str, object], subject_tree: str | None) -
     """Offline check of a signed ``blast_radius`` record: the pre-image manifest hashes to ``preTree``; applying
     ``changed`` to it hashes to ``postTree``, which must equal the certificate's ``tree`` subject; every changed path
     lies inside the declared scope; and a pre-image in ``changed`` agrees with the manifest."""
-    try:
-        scope = [str(p) for p in record["scope"]]  # type: ignore[attr-defined]
-        changed = [dict(c) for c in record["changed"]]  # type: ignore[attr-defined]
-        pre_tree, post_tree = str(record["preTree"]), str(record["postTree"])
-        pre_raw = record.get("pre")
-    except (KeyError, TypeError, ValueError) as exc:
-        return False, f"malformed blast-radius record: {exc}"
+    # Exact shapes, as the browser verifier checks them: a string ``scope`` must not be read as a list of
+    # characters, nor a list of pairs as a ``changed`` entry.
+    raw_scope, raw_changed = record.get("scope"), record.get("changed")
+    pre_tree, post_tree, files = record.get("preTree"), record.get("postTree"), record.get("files")
+    if (not isinstance(raw_scope, list) or not isinstance(raw_changed, list)
+            or not all(isinstance(c, Mapping) for c in raw_changed)
+            or not isinstance(pre_tree, str) or not isinstance(post_tree, str)):
+        return False, "malformed blast-radius record"
+    scope = [str(p) for p in raw_scope]
+    changed = [dict(c) for c in raw_changed]
+    pre_raw = record.get("pre")
     if subject_tree is not None and post_tree != subject_tree:
         return False, "postTree differs from the signed tree subject"
     outside = [str(c.get("path")) for c in changed if scope and not in_scope(str(c.get("path")), scope)]
     if outside:
         return False, f"{len(outside)} changed path(s) outside the allowed scope: {', '.join(outside[:3])[:160]}"
     if not isinstance(pre_raw, Mapping):
+        # The kernel leaves the manifest out only above MANIFEST_MAX_FILES; a small tree without it cannot be
+        # recomputed, so it must not pass as if it had been.
+        if not (isinstance(files, int) and not isinstance(files, bool) and files > MANIFEST_MAX_FILES):
+            return False, f"the pre-patch manifest is missing for a {files}-file tree (embedded up to " \
+                          f"{MANIFEST_MAX_FILES} files)"
         return True, f"{len(changed)} changed file(s), all in scope (manifest too large to embed: trees not recomputed)"
     try:
         pre = {str(k): str(v) for k, v in pre_raw.items()}

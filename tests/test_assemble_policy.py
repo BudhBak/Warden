@@ -325,3 +325,60 @@ def test_policy_rejects_str_package_dirs_and_bad_caps() -> None:
         Policy(package_dirs="src/pricing")  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         Policy(package_dirs=("a",), max_bytes=0)
+
+
+def test_scope_globs_cannot_be_made_to_backtrack_for_minutes() -> None:
+    """A backtracking regex took ~5x longer per extra ``**/`` on a non-matching path; the NFA matcher is linear."""
+    import time
+
+    from kernel.assemble.policy import in_scope, validate_scope
+
+    path = "/".join(["a"] * 60) + "/y.py"
+    t0 = time.perf_counter()
+    assert in_scope(path, ["**/" * 40 + "x.py"]) is False
+    assert in_scope(path, ["**/a/" * 20 + "**/x.py"]) is False
+    assert in_scope(path, ["**/" * 40 + "y.py"]) is True
+    assert in_scope("src/" + "a" * 200 + ".py", ["src/" + "*a" * 30 + "*b.py"]) is False
+    assert time.perf_counter() - t0 < 1.0
+    with pytest.raises(ValueError, match="longer"):
+        validate_scope(["src/" + "a" * 300])
+
+
+def _reference_regex(pattern: str) -> str:
+    """The pre-M11 glob semantics, as a regex (exponential on crafted input; fine for short random cases)."""
+    import re
+
+    out, i = [], 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out.append("(?:[^/]+/)*")
+            i += 3
+        elif pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(pattern[i]))
+            i += 1
+    return "".join(out) + r"\Z"
+
+
+def test_the_linear_matcher_has_exactly_the_old_glob_semantics() -> None:
+    """Differential test over 6000 random (pattern, path) pairs drawn from a small alphabet that hits every token."""
+    import random
+    import re
+
+    from kernel.assemble.policy import in_scope
+
+    rng = random.Random(1311)
+    pat_alpha, path_alpha = ["a", "b", "/", "*", "?", "**", "**/", "."], ["a", "b", "/", "."]
+    for _ in range(6000):
+        pat = "".join(rng.choice(pat_alpha) for _ in range(rng.randint(1, 7)))
+        path = "".join(rng.choice(path_alpha) for _ in range(rng.randint(0, 9)))
+        want = re.compile(_reference_regex(pat)).match(path) is not None
+        assert in_scope(path, [pat]) is want, (pat, path)

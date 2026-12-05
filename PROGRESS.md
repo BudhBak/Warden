@@ -1025,6 +1025,60 @@ catalogue; each model the only Patcher; Forger claude-haiku-5.5 (mistral-small-2
 | `pytest -m "stack and not live" tests/test_stack_live.py` (Playwright + Edge) | **18 passed** (16 in the full run; the `/benchmark` sweep test after a case-insensitive assertion fix, and `warden doctor` with `WARDEN_ADMIN_DSN` on the temporary Postgres, rerun behind a stack test); the live agent run deselected (it spends outside the sweep's meter); 0 orphans after every run |
 | `warden verify --require exact --trust-root bench/results/e2b/trust_root.json` on both E2B bundles | exit 0 / exit 0 (`blast_radius` skipped: legacy) |
 
+## Milestone 11: Dec 6 (pre-submission audit: F4 fixed, F3 structural lint, verifier and sandbox hardening). DONE
+Tagged before any change: `v3-multifile-lock` (5209ebe); `v1-submission-lock` and `v2-context-lock` are kept. $0.00
+of LLM API spend (`bench/results/live_llm_generalization.json` untouched); both E2B bundles verify under
+`--require exact` throughout; `docs/assets/gallery/` untouched. THREAT_MATRIX rows 21–28 record each finding.
+
+### Live findings closed
+- **F4, X7 run-scoped** (row 22). `run_patch_verdicts(run_id, patch_digest)` with its own guard trigger;
+  `warden_record_run_verdict` folds within the run and still appends to the global history. FSM row 6r and CERTIFY
+  read the run's worst; the history is evidence only (`history_worst` on `patch.diff_emitted`, `digestHistoryWorst`
+  in the signed attempts). `tests/test_x7_run_scope.py`.
+- **F3, structural holdout lint** (row 21). `kernel/phases/holdout_lint.py`: `PROP_IGNORES_OUTPUT`,
+  `PROP_NEVER_TRUE`, `PROP_TAUTOLOGY`, `UNREACHABLE_CODE`, `INPUT_UNKNOWN_PARAM`, `INPUT_SHAPE`, `INPUT_UNKNOWN_OP`,
+  each degenerate under the evaluator's `is True` semantics. Runs at forge (a retry) and at the gate (before any
+  sandbox). Every authored bench holdout is lint-clean. The semantic half (a well-formed wrong expectation) stays open.
+
+### Hardening (each with a regression test)
+- **G1 module reach** (row 23): attribute chains from bound modules resolved; modules outside the allowlist, private
+  attributes, modules as values and the exit/BaseException family rejected (`re.enum.sys.modules["os"]` passed
+  before). `evaluate` contains `BaseException` per property and decodes inputs afresh per property.
+- **X8 pytest dress** (row 24): the start marker moved from a deletable /tmp file to a pre-capture stderr write by a
+  `bin/pytest` launcher.
+- **Strict codec** (row 25): `$f`/`$d` must be canonical and finite; Decimal exponents bounded on both sides.
+- **Scope globs** (row 26): linear NFA in Python and TypeScript (was regex backtracking), patterns ≤ 256 chars.
+- **Blast radius** (row 27): strict record types; a dropped manifest fails unless the tree is > 4,000 files; a record
+  without a string `tree` subject fails.
+- **Verifiers** (row 28): `verify()` shape-checks every lookup (637 retyped statement fields and 280 retyped
+  transcript fields: 0 exceptions, was 8 + 7 crash kinds); transcript records re-checked with the codec's record
+  rules; `[[[[...` no longer a RecursionError (depth ≤ 64 pre-scan). The browser verifier got a strict parser
+  matching Python (`JSON.parse` took the last duplicate key and accepted floats). `tests/test_verify_parity.py` runs
+  40 signed certificates and 3,001 globs through both verifiers: identical outcomes. `warden verify` reports a
+  too-deep input file as a usage error (exit 3), and `--require exact` shape-checks the signed environment.
+- **SSE close race**: a client disconnect cancelled `await asyncio.to_thread(_poll)` but not the thread, and
+  `conn.close()` ran under the live query, an access violation inside libpq (found by the coverage run, which
+  crashed). Poll and close now share a lock; a busy connection is closed by a helper thread when the query returns.
+- **Digest files** are written with LF on Windows too.
+
+### Audited, no change needed
+Path validation and assembly policy (NUL, absolute/drive-letter paths, backslashes, `..`, NFC, bidi, reserved names,
+casefold collisions, symlink modes, renames, binary patches); `upload_tree` (validated paths plus a resolve-inside-
+stage check); the harness's record channel (fd saved before the agent import, nonce-framed); the sequence harness
+(`MAX_STEPS`, per-step exceptions, `_Timeout` is a `BaseException`); API payload limits (8 MiB body cap, preview
+linear on 16 MB of edits, deep JSON bodies are 4xx); broad `except` blocks (each logs, re-raises or is documented).
+
+### M11 gates
+| Gate | Result |
+|---|---|
+| `ruff check .` / `mypy --strict .` | clean / no issues in 170 files |
+| `pytest -m "not docker and not stack and not live"` | **1476 passed**, 3 skipped |
+| Branch coverage (same selection, `uv run --with pytest-cov`) | 72% overall; the modules this audit changed: `cert/verify` 98%, `assemble/policy` 98%, `holdout_lint` 98%, `api/sse` 98%, `allowlist` 97%; the remaining gaps got `tests/test_audit_branches.py`. The lowest modules run only inside sandboxes (`warden_guard`, `sut_harness`, `gen_inputs`) or are bench scripts, exercised by the Docker batches |
+| Docker, 5 foreground batches, orphan check after each | Witness + multi-file Witness + codec + context + evaluator 30; holdout/env-scrub/pool 10; oracle suites 77; sandboxes/A-probes/M2 23; M3 + M4 + api_e2e 13: **153 passed**, 0 orphans |
+| `npm run lint` / `typecheck` / `selfcheck` (both bundles) / `build` | clean / clean / both verify / exit 0 (`/verify` 5.48 kB, shared first-load JS 103 kB) |
+| `pytest -m "stack and not live" tests/test_stack_live.py` (Playwright + Edge) | **18 passed**, zero console or page errors; 0 orphans |
+| `warden verify --require exact` on both E2B bundles | exit 0 / exit 0 (`blast_radius` skipped: legacy) |
+
 ## Blockers / needs from the user
 - **No Neon DSN or `FLY_API_TOKEN`:** Postgres runs locally in Docker (`warden-pg`, port 54329).
 - **Claude CLI email exposure:** resolved in M5 by defaulting to `WARDEN_CLAUDE_CLI=0` (Groq only). Set `=1` to
@@ -1033,11 +1087,10 @@ catalogue; each model the only Patcher; Forger claude-haiku-5.5 (mistral-small-2
   Docker locally. Switching needs a decision on E2B spend.
 
 ## Next
-- **F3 (open): forged holdouts can be over-strict.** Before a forged holdout is used, require it to accept an
-  independent reference behaviour (for example a second Forger's reference implementation, or agreement with
-  the authored holdout where one exists), and measure the false-FAIL rate with an ablation.
-- **F4 (open): scope X7 to the holdout.** Key `patch_verdicts` by (holdout digest, patch digest), or record
-  cross-run inheritance as its own typed evidence, so one weak holdout cannot block an honest digest forever.
+- **F3 (semantic part open): forged holdouts can be over-strict.** M11's structural lint rejects degenerate
+  properties; a well-formed property with a wrong expectation still needs a reference-acceptance gate (for example a
+  second Forger's reference implementation, or agreement with the authored holdout where one exists), measured for
+  its false-FAIL rate with an ablation.
 - Rerun the multi-file live cells with 30 steps per attempt for every model (the extended-step probe cost
   $0.0058 for one model).
 - Make E2B the default backend for hosted use (needs a decision on E2B spend); cold VM runs take about 3x Docker wall

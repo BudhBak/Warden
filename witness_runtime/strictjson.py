@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterator
+from decimal import Decimal
 from typing import Any
 
 MAX_TOTAL_BYTES = 1_048_576
@@ -99,10 +100,22 @@ def _pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
             raise StrictJSONError("BAD_TAG", tag)
         if tag == "$f" and not _FLOAT_TAG_RE.match(val):
             raise StrictJSONError("BAD_TAG", "$f must be a finite float repr")
-        if tag == "$f" and val.lstrip("-") in ("inf", "nan"):
-            raise StrictJSONError("NON_FINITE", val)
-        if tag == "$d" and not _DEC_TAG_RE.match(val):
-            raise StrictJSONError("BAD_TAG", "$d must be a finite decimal")
+        if tag == "$f":
+            # "1e999" matches the pattern but decodes to inf; "007.5" decodes like "7.5" with other bytes. Only
+            # the finite, canonical repr is accepted, so one value has one spelling (as for $i).
+            f = float(val)
+            if f != f or f in (float("inf"), float("-inf")):
+                raise StrictJSONError("NON_FINITE", val[:40])
+            if repr(f) != val:
+                raise StrictJSONError("BAD_TAG", "$f must be the canonical repr of a finite float")
+        if tag == "$d":
+            if not _DEC_TAG_RE.match(val):
+                raise StrictJSONError("BAD_TAG", "$d must be a finite decimal")
+            d = Decimal(val)
+            if str(d) != val:
+                raise StrictJSONError("BAD_TAG", "$d must be the canonical str of a Decimal")
+            if abs(d.adjusted()) > MAX_INT_DIGITS:  # int(Decimal("1E+999999999")) would allocate a billion digits
+                raise StrictJSONError("BAD_TAG", f"$d exponent beyond {MAX_INT_DIGITS} digits")
         if tag == "$i":
             # Integers outside the JCS safe range keep their type: a Decimal tag would silently turn them
             # into Decimals. The tag is canonical (outside the safe range only), so digests do not depend
@@ -230,6 +243,8 @@ def encode_tagged(v: Any, depth: int = 0) -> Any:
     if t is Decimal:
         if not v.is_finite():
             raise NotEncodable("non-finite decimal")
+        if abs(v.adjusted()) > 4300:  # the strict codec's bound (MAX_INT_DIGITS): no billion-digit conversions
+            raise NotEncodable("decimal exponent out of range")
         return {"$d": str(v)}
     if t is list or t is tuple:
         return [encode_tagged(x, depth + 1) for x in v]

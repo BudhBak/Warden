@@ -201,3 +201,29 @@ def test_gen_inputs_cli_rejects_bad_holdouts(tmp_path: Path) -> None:
     )
     res = run_cli(["witness_runtime.gen_inputs", str(tmp_path / "g.py"), "1", "5"])
     assert res.returncode == 3 and json.loads(res.stdout)["error"] == "BAD_INPUTS"
+
+
+def test_an_escape_past_except_exception_is_a_false_property_not_a_crash() -> None:
+    """Second layer behind G1's ban on exit/SystemExit: a BaseException from a predicate is that pair being false."""
+    def boom(_inp: Any, _out: Any) -> bool:
+        raise SystemExit(3)
+
+    def interrupt(_inp: Any, _out: Any) -> bool:
+        raise KeyboardInterrupt
+
+    assert ev._call(boom, {}, 1, None) is False
+    assert ev._call(interrupt, {}, 1, None) is False
+
+
+def test_a_property_that_mutates_its_arguments_cannot_change_what_the_next_one_sees() -> None:
+    src = b"""\
+inputs = 1
+def prop_a_mutates(inp, out):
+    inp["steps"].append("x")
+    out.append(99)
+    return True
+def prop_b_checks(inp, out):
+    return inp["steps"] == ["s"] and out == [1]
+"""
+    res = ev.evaluate(src, [{"steps": ["s"]}], [ok(0, [1])], [])
+    assert {r["prop"]: r["ok"] for r in res["results"]} == {"prop_a_mutates": True, "prop_b_checks": True}

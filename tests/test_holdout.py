@@ -270,7 +270,16 @@ def test_gate_passes_the_authored_holdout() -> None:
 
 @pytest.mark.docker
 def test_gate_rejects_a_vacuous_holdout() -> None:
-    report = gate(with_source(VACUOUS))
+    report = gate(with_source(VACUOUS))  # rejected by the structural lint, before any sandbox
+    assert not report.ok and report.f2p_props == () and report.dominators == 0
+    assert [r.split(" ")[1] for r in report.reasons] == ["PROP_IGNORES_OUTPUT", "PROP_TAUTOLOGY"]
+
+
+@pytest.mark.docker
+def test_gate_rejects_a_vacuous_holdout_the_lint_cannot_see() -> None:
+    """A tautology hidden behind a data-dependent expression passes the lint; the f2p gate still rejects it."""
+    src = VACUOUS.replace(b"return True", b"return out == out")
+    report = gate(with_source(src))
     assert not report.ok and report.f2p_props == () and report.dominators == 0
     assert any("fails on the baseline" in r for r in report.reasons)
 
@@ -297,8 +306,15 @@ def test_gate_rejects_forbidden_code_without_running_it() -> None:
 
 @pytest.mark.docker
 def test_gate_rejects_inputs_with_the_wrong_keys() -> None:
-    src = VACUOUS.replace(b"'percent'", b"'pct'")
-    report = gate(with_source(src))
+    """Literal wrong keys are a lint finding; keys only known at run time still hit C's shape check."""
+    literal = HOLDS_ON_BASELINE.replace(b"'percent': st", b"'pct': st")
+    report = gate(with_source(literal))
+    assert not report.ok and report.reasons[0].startswith("lint: INPUT_UNKNOWN_PARAM")
+    dynamic = HOLDS_ON_BASELINE.replace(
+        b"inputs = st.fixed_dictionaries({'price_cents': st.integers(0, 10000), 'percent': st.integers(0, 100)})",
+        b"inputs = st.builds(lambda p, c: {'price_cents': p, 'pct': c}, st.integers(0, 10000), st.integers(0, 100))")
+    assert dynamic != HOLDS_ON_BASELINE
+    report = gate(with_source(dynamic))
     assert not report.ok and any("gen_inputs_shape" in r for r in report.reasons)
 
 

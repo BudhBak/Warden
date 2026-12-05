@@ -252,3 +252,57 @@ def test_live_server_keepalive_tail_and_disconnect(app: FastAPI, conn: Conn) -> 
         assert backend_count(conn) > base_conns
     # the with-block exit closed the client socket mid-stream
     assert wait_for(lambda: backend_count(conn) == base_conns), "stream connection was not released"
+
+
+def test_a_disconnect_mid_poll_closes_the_connection_only_after_the_query_returns(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cancelling the stream (a client disconnect) does not stop the worker thread running ``_poll``; closing the
+    connection under that query crashed the process (an access violation inside libpq)."""
+    import threading
+
+    log: list[str] = []
+    in_poll, release = threading.Event(), threading.Event()
+
+    class FakeConn:
+        def close(self) -> None:
+            log.append("close")
+
+    def slow_poll(conn: Any, run_id: UUID, after: int) -> tuple[str, list[events.Event]]:
+        log.append("poll-start")
+        in_poll.set()
+        release.wait(10)
+        log.append("poll-end")
+        return "RUNNING", []
+
+    monkeypatch.setattr(sse, "connect", lambda *a, **k: FakeConn())
+    monkeypatch.setattr(sse, "_poll", slow_poll)
+
+    async def main() -> None:
+        gen = sse.stream("dsn", UUID(int=1), 0, poll_s=0.01)
+        assert await gen.__anext__() == sse.OPENING
+        task = asyncio.ensure_future(gen.__anext__())
+        await asyncio.to_thread(in_poll.wait, 10)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert log == ["poll-start"]  # cancelled, but the query is still running: no close yet
+        release.set()
+        deadline = time.monotonic() + 10
+        while "close" not in log and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+
+    asyncio.run(main())
+    assert log == ["poll-start", "poll-end", "close"]
+
+
+def test_an_idle_stream_closes_its_connection_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    closed: list[bool] = []
+
+    class FakeConn:
+        def close(self) -> None:
+            closed.append(True)
+
+    monkeypatch.setattr(sse, "connect", lambda *a, **k: FakeConn())
+    monkeypatch.setattr(sse, "_poll", lambda conn, run_id, after: ("ABSTAIN", []))
+    text = asyncio.run(drain(sse.stream("dsn", UUID(int=1), 0, poll_s=0.01)))
+    assert text.endswith(sse.end_frame("ABSTAIN")) and closed == [True]

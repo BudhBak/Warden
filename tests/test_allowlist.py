@@ -141,3 +141,52 @@ def test_too_many_properties_and_oversize() -> None:
 def test_check_works_on_bytes_with_a_coding_cookie() -> None:
     src = ("# -*- coding: latin-1 -*-\n" + HEAD + PROP).encode("latin-1")
     assert allowlist.check(src) == []
+
+
+# --- module-attribute escapes (M11) -----------------------------------------------------------------------------
+# Allowed modules hold other modules as attributes: re.enum, fractions.sys, fractions.operator, collections._sys.
+# ``re.enum.sys.modules["os"]`` used to pass G1 and reach os inside sandbox C.
+
+@pytest.mark.parametrize(("extra", "prop", "why"), [
+    ("import re", "def prop_a(inp, out):\n    return re.enum.sys.modules is not None\n", "reaches module 'enum'"),
+    ("", "def prop_a(inp, out):\n    return re.enum is not None\n", "reaches module 'enum'"),  # prebound name
+    ("import fractions", "def prop_a(inp, out):\n    return fractions.sys is not None\n", "reaches module 'sys'"),
+    ("import fractions", "def prop_a(inp, out):\n    return fractions.operator.attrgetter('x')(out)\n",
+     "reaches module 'operator'"),
+    ("import collections", "def prop_a(inp, out):\n    return collections._sys is not None\n", "private attribute"),
+    ("import hypothesis", "def prop_a(inp, out):\n    return hypothesis.internal is not None\n",
+     "reaches module 'hypothesis.internal'"),
+    ("import re", "def prop_a(inp, out):\n    m = re\n    return m.enum is not None\n", "not as a value"),
+    ("import re", "def h(m):\n    return m.enum\ndef prop_a(inp, out):\n    return h(re)\n", "not as a value"),
+    ("from re import enum", PROP, "reaches module 'enum'"),
+    ("from fractions import sys", PROP, "reaches module 'sys'"),
+    ("from collections import _sys", PROP, "private name"),
+    ("", "def prop_a(inp, out):\n    return out._value\n", "private attribute"),
+])
+def test_module_attribute_escapes_are_rejected(extra: str, prop: str, why: str) -> None:
+    v = allowlist.check(module(extra, prop=prop))
+    assert any(why in x for x in v), v
+
+
+@pytest.mark.parametrize(("extra", "prop"), [
+    ("import collections", "def prop_a(inp, out):\n    return isinstance(out, collections.abc.Mapping)\n"),
+    ("import re", "def prop_a(inp, out):\n    return re.sub('a', 'b', str(out)) != ''\n"),
+    ("import fractions", "def prop_a(inp, out):\n    return fractions.Fraction(1, 2) < out\n"),
+    ("from collections import abc", "def prop_a(inp, out):\n    return isinstance(out, abc.Sequence)\n"),
+    ("import functools", "def prop_a(inp, out):\n    return functools.reduce(lambda a, b: a + b, [1, 2]) == out\n"),
+])
+def test_ordinary_module_use_is_still_accepted(extra: str, prop: str) -> None:
+    assert allowlist.check(module(extra, prop=prop)) == []
+
+
+@pytest.mark.parametrize("stmt", ["exit()", "quit()", "raise SystemExit", "raise KeyboardInterrupt", "help(out)",
+                                  "raise GeneratorExit"])
+def test_leaving_the_evaluator_is_rejected(stmt: str) -> None:
+    """An escape past ``except Exception`` crashed C, and an evaluation crash is a Witness RED."""
+    assert allowlist.check(module(prop=f"def prop_a(inp, out):\n    {stmt}\n    return out\n"))
+
+
+def test_every_authored_bench_holdout_still_passes_g1() -> None:
+    from bench.tasks import list_tasks, load_task
+
+    assert {t: allowlist.check(load_task(t).authored_holdout) for t in list_tasks()} == {t: [] for t in list_tasks()}

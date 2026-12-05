@@ -293,6 +293,10 @@ def test_the_blast_radius_manifest_recomputes_both_trees_offline() -> None:
     (lambda br: br["changed"].append({"path": "src/shop/adapters/audit.py", "pre": br["pre"][
         "src/shop/adapters/audit.py"], "post": "2" * 64}), "outside the allowed scope"),
     (lambda br: br["changed"][0].update({"pre": None}), "disagrees with the manifest"),
+    (lambda br: br.pop("pre"), "manifest is missing for a 3-file tree"),  # dropping it must not skip the check
+    (lambda br: br.update({"scope": "src/**"}), "malformed"),  # a string is not a list of patterns
+    (lambda br: br["changed"].append([["path", "x"]]), "malformed"),  # nor a list of pairs a changed entry
+    (lambda br: br.update({"preTree": 7}), "malformed"),
 ])
 def test_a_tampered_manifest_fails_the_blast_radius_step(mutate: Any, why: str) -> None:
     t = transcript([905, 498])
@@ -306,4 +310,128 @@ def test_a_tampered_manifest_fails_the_blast_radius_step(mutate: Any, why: str) 
 def test_the_manifest_must_describe_the_signed_tree() -> None:
     t = transcript([905, 498])
     rep = verify(signed(statement(t, tree="f" * 64)), trust_root=key().trust_root(), transcript=t, patch_diff=DIFF)
-    assert rep.first_failure == "blast_radius" and "tree subject" in rep.steps[6].detail
+    assert rep.first_failure == "blast_radius" and "tree subject" in rep.steps[6].detail, rep.steps[6].detail
+
+
+def test_a_large_tree_may_omit_its_manifest_and_says_the_trees_were_not_recomputed() -> None:
+    from kernel.assemble.policy import MANIFEST_MAX_FILES, check_blast_radius
+
+    br = copy.deepcopy(blast())
+    br.pop("pre")
+    br["files"] = MANIFEST_MAX_FILES + 1
+    ok, detail = check_blast_radius(br, str(br["postTree"]))
+    assert ok and "trees not recomputed" in detail
+    br["files"] = True  # a bool is not a file count
+    assert check_blast_radius(br, str(br["postTree"]))[0] is False
+
+
+# --- a hostile signed statement or transcript is a failed step, never a crash ---------------------------------------
+# With a user-supplied trust root (``warden verify --trust-root``) the signer is whoever made the certificate, so every
+# field's *type* is attacker-chosen once the signature verifies.
+
+
+def _walk(o: Any, p: tuple[Any, ...] = ()) -> Any:
+    yield p
+    if isinstance(o, dict):
+        for k, v in o.items():
+            yield from _walk(v, (*p, k))
+    elif isinstance(o, list):
+        for i, v in enumerate(o[:3]):
+            yield from _walk(v, (*p, i))
+
+
+def _set(doc: Any, path: tuple[Any, ...], value: Any) -> Any:
+    doc = copy.deepcopy(doc)
+    o = doc
+    for k in path[:-1]:
+        o = o[k]
+    o[path[-1]] = value
+    return doc
+
+
+JUNK: list[Any] = [[], "x", 7, None, {"a": 1}, True, [[1]]]
+
+
+def test_no_retyped_statement_field_crashes_the_verifier() -> None:
+    from cli.verify import require_exact
+
+    t = transcript([905, 498])
+    base = statement(t)
+    tr = key().trust_root()
+    n = 0
+    for path in list(_walk(base))[1:]:
+        for junk in JUNK:
+            rep = verify(signed(_set(base, path, junk)), trust_root=tr, transcript=t, patch_diff=DIFF)  # no raise
+            rep.to_json()  # the API's rendering (tier line) too
+            require_exact(rep)  # and the CLI's policy check
+            n += 1
+    assert n > 500
+
+
+def test_no_retyped_transcript_field_crashes_reevaluation() -> None:
+    t0 = transcript([905, 498])
+    tr = key().trust_root()
+    for path in list(_walk(t0))[1:]:
+        for junk in [*JUNK, -1, 10**6]:
+            t = _set(t0, path, junk)
+            verify(signed(statement(t)), trust_root=tr, transcript=t, patch_diff=DIFF)  # must not raise
+
+
+@pytest.mark.parametrize(("mutate", "why"), [
+    (lambda t: t["outputs"].__setitem__(0, 905), "not well-formed harness records"),
+    (lambda t: t["outputs"][0].pop("ok"), "not well-formed harness records"),
+    (lambda t: t["outputs"][0].update({"ok": False}), "not well-formed harness records"),  # no exc_type
+    (lambda t: t["outputs"][0].update({"ok": False, "exc_type": "SystemExit"}), "not well-formed"),  # not in the enum
+    (lambda t: t["outputs"].reverse(), "not in index order"),  # the signed order is the evaluated order
+    (lambda t: t.update({"n": 7}), "at most 2 inputs"),  # over-claims the generated inputs
+    (lambda t: t.update({"n": True}), "integer count"),
+    (lambda t: t.update({"n": "2"}), "integer count"),
+    (lambda t: t.update({"inputs": {"a": 1}}), "must be lists"),
+    (lambda t: t.update({"holdout": 7}), "must be a string"),
+])
+def test_a_malformed_signed_transcript_fails_reevaluation(mutate: Any, why: str) -> None:
+    t = transcript([905, 498])
+    mutate(t)
+    rep = verify(signed(statement(t)), trust_root=key().trust_root(), transcript=t, patch_diff=DIFF)
+    assert rep.first_failure == "witness_reeval" and why in rep.steps[-1].detail, rep.steps[-1].detail
+
+
+def test_a_duplicate_subject_name_binds_its_first_entry_as_in_the_browser() -> None:
+    t = transcript([905, 498])
+    doc = statement(t)
+    doc["subject"].append({"name": "patch.diff", "digest": {"sha256": "0" * 64}})  # a later decoy is ignored
+    rep = verify(signed(doc), trust_root=key().trust_root(), transcript=t, patch_diff=DIFF)
+    assert rep.ok, rep.first_failure
+    doc["subject"].insert(0, {"name": "patch.diff", "digest": {"sha256": "0" * 64}})  # an earlier one binds
+    rep = verify(signed(doc), trust_root=key().trust_root(), transcript=t, patch_diff=DIFF)
+    assert rep.first_failure == "subject"
+
+
+def test_a_non_string_tree_subject_fails_the_blast_radius_step() -> None:
+    t = transcript([905, 498])
+    doc = statement(t)
+    for s in doc["subject"]:
+        if s["name"] == "tree":
+            s["digest"]["sha256"] = 7
+    rep = verify(signed(doc), trust_root=key().trust_root(), transcript=t, patch_diff=DIFF)
+    assert rep.first_failure == "blast_radius" and "tree subject" in rep.steps[6].detail, rep.steps[6].detail
+
+
+@pytest.mark.parametrize(("body", "why"), [
+    (b"[" * 100_000 + b"]" * 100_000, "nesting deeper than 64"),  # was a RecursionError out of json.loads
+    (b'{"a":1,"a":2}', "duplicate key"),
+    (b'{"a":1.5}', "float"),
+    (b"\xef\xbb\xbf{}", "BOM"),
+    (b"{} x", "Extra data"),
+], ids=["deep", "duplicate", "float", "bom", "trailing"])
+def test_hostile_signed_bytes_fail_the_parse_step_without_crashing(body: bytes, why: str) -> None:
+    rep = verify(dsse.sign(body, key()), trust_root=key().trust_root())
+    assert rep.first_failure == "parse_once" and why in rep.steps[3].detail, rep.steps[3].detail
+
+
+def test_cli_rejects_a_deeply_nested_input_file_as_a_usage_error(tmp_path: Path) -> None:
+    from cli.verify import EXIT_USAGE, main
+
+    (tmp_path / "deep.json").write_text('{"envelope":' + "[" * 50_000 + "]" * 50_000 + "}", encoding="utf-8")
+    (tmp_path / "tr.json").write_text(json.dumps(key().trust_root().to_json()), encoding="utf-8")
+    assert main([str(tmp_path / "deep.json"), "--trust-root", str(tmp_path / "tr.json")]) == EXIT_USAGE

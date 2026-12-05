@@ -75,6 +75,8 @@ def encode(v: Any, depth: int = 0) -> Any:
     if t is Decimal:
         if not v.is_finite():
             raise NonJSON("non-finite decimal")
+        if abs(v.adjusted()) > 4300:  # the strict codec's bound (MAX_INT_DIGITS): no billion-digit conversions
+            raise NonJSON("decimal exponent out of range")
         return {"$d": str(v)}
     if t is list or t is tuple:
         return [encode(x, depth + 1) for x in v]

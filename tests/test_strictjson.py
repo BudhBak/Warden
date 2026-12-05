@@ -40,6 +40,14 @@ def rec(value_json: bytes, i: int = 0) -> bytes:
         (rec(b'{"$f":"nan"}'), "NON_FINITE"),
         (rec(b'{"$f":"1.0; import os"}'), "BAD_TAG"),
         (rec(b'{"$d":1}'), "BAD_TAG"),
+        (rec(b'{"$f":"1e999"}'), "NON_FINITE"),  # matches the pattern, decodes to inf
+        (rec(b'{"$f":"-1e400"}'), "NON_FINITE"),
+        (rec(b'{"$f":"007.5"}'), "BAD_TAG"),  # same value as 7.5, other bytes
+        (rec(b'{"$f":"1e16"}'), "BAD_TAG"),  # repr is 1e+16
+        (rec(b'{"$f":"0.10"}'), "BAD_TAG"),
+        (rec(b'{"$d":"1e5"}'), "BAD_TAG"),  # str(Decimal) is 1E+5
+        (rec(b'{"$d":"01.5"}'), "BAD_TAG"),
+        (rec(b'{"$d":"1E+999999999"}'), "BAD_TAG"),  # int() of it would allocate a billion digits
         (b'{"i":0,"ok":false,"exc_type":"KeyboardInterrupt"}', "SHAPE"),
         (b'{"i":0,"ok":"yes","value":1}', "SHAPE"),
         (b'{"i":0,"ok":true,"value":1,"x":1}', "SHAPE"),
@@ -101,6 +109,20 @@ def test_encode_parse_decode_roundtrip(v: object) -> None:
     assert parsed == enc
     back = sj.decode_tagged(parsed)
     assert back == v or (isinstance(v, Decimal) and back == v)
+
+
+@pytest.mark.parametrize("v", [0.1, -0.0, 1e16, 1.5e-07, 123456.789, Decimal("1.50"), Decimal("1E+5"), Decimal("-0"),
+                               Decimal("0E-7"), Decimal("1E+4300"), Decimal("1E-4300")])
+def test_canonical_tags_from_the_encoders_are_accepted(v: object) -> None:
+    """Every spelling the encoders produce is the one the codec accepts (canonical, one per value)."""
+    enc = sj.encode_tagged(v)
+    line = json.dumps({"i": 0, "ok": True, "value": enc}, separators=(",", ":")).encode()
+    assert sj.decode_tagged(sj.parse_outputs(line, 1)[0]["value"]) == v
+
+
+def test_decimal_exponent_is_bounded_at_the_encoder_too() -> None:
+    with pytest.raises(sj.NotEncodable):
+        sj.encode_tagged(Decimal("1E+4301"))
 
 
 def test_encode_rejects_sentinels_and_subclasses() -> None:

@@ -6,7 +6,8 @@
 2. Dispatch the handler for the current state. Handlers do their side effects through
    ``Journal.run_step``, so a crashed worker that resumes gets the stored results and does not pay twice.
 3. Run ``fsm.step`` (pure) on the resulting event.
-4. Apply the X7 verdict actions in SQL (``warden_record_verdict``, which can only worsen a digest).
+4. Apply the X7 verdict actions in SQL (``warden_record_run_verdict``, which can only worsen a digest within
+   its run; the cross-run history it also writes is evidence, never a verdict).
 5. Persist the new ctx and append the ``fsm.transition`` event in one transaction. The UPDATE succeeds
    only while this worker still holds the lease.
 
@@ -288,8 +289,11 @@ def _repeat_of(s: StepCtx, digest: bytes, n: int) -> int | None:
 
 
 def _diff_emitted(s: StepCtx, digest: bytes, n: int) -> dict[str, Any]:
-    prior = _prior_worst(s.conn, digest)
+    prior = _prior_worst(s.conn, s.run.run_id, digest)
     out: dict[str, Any] = {"prior_worst": prior, "patch_sha256": digest.hex()}
+    history = _history_worst(s.conn, digest)
+    if history is not None:
+        out["history_worst"] = history  # evidence only: another run's verdict never decides this one
     if prior is not None and prior != Verdict.PASS.value:
         rep = _repeat_of(s, digest, n)
         if rep is not None:
@@ -297,7 +301,16 @@ def _diff_emitted(s: StepCtx, digest: bytes, n: int) -> dict[str, Any]:
     return out
 
 
-def _prior_worst(conn: Conn, digest: bytes) -> str | None:
+def _prior_worst(conn: Conn, run_id: UUID, digest: bytes) -> str | None:
+    """X7: the worst verdict this digest has received *in this run* (None if this run has not judged it)."""
+    with conn.transaction():
+        row = conn.execute("SELECT worst FROM run_patch_verdicts WHERE run_id = %s AND patch_digest = %s",
+                           (run_id, digest)).fetchone()
+    return None if row is None else str(row["worst"])
+
+
+def _history_worst(conn: Conn, digest: bytes) -> str | None:
+    """The worst verdict this digest has received in any run on this database (evidence, not a verdict)."""
     with conn.transaction():
         row = conn.execute("SELECT worst FROM patch_verdicts WHERE patch_digest = %s", (digest,)).fetchone()
     return None if row is None else str(row["worst"])
@@ -971,8 +984,8 @@ def abstain_evidence(conn: Conn, run_id: UUID, ctx: RunCtx) -> dict[str, Any]:
     verdicts: dict[str, str] = {}
     if digests:
         for v in conn.execute(
-            "SELECT patch_digest, worst FROM patch_verdicts WHERE patch_digest = ANY(%s)",
-            ([bytes.fromhex(d) for d in digests],),
+            "SELECT patch_digest, worst FROM run_patch_verdicts WHERE run_id = %s AND patch_digest = ANY(%s)",
+            (run_id, [bytes.fromhex(d) for d in digests]),
         ).fetchall():
             verdicts[bytes(v["patch_digest"]).hex()] = str(v["worst"])
     patches = [{"patch_sha256": d, "worst": verdicts.get(d)} for d in digests]
@@ -1154,7 +1167,10 @@ def cert_evidence(s: StepCtx, worst: Verdict) -> CertEvidence:
         transcript_sha256=None if witness_g is None else str(witness_g.get("transcript_sha256")),
         run_id=str(s.run.run_id),
         attempts={"count": s.ctx.attempts, "worst": worst.value, "strikes": s.ctx.strikes,
-                  "humanOverride": s.ctx.human_override},
+                  "humanOverride": s.ctx.human_override,
+                  # Cross-run X7 history, this run included: shown so a verifier sees that the same bytes were
+                  # judged worse elsewhere; it never changes this run's verdict (THREAT_MATRIX row 22).
+                  "digestHistoryWorst": _history_worst(s.conn, res.patch_digest) or worst.value},
         model_trace=_model_trace(s), quarantine=quarantine, isolation=str(getattr(provider, "isolation", "unknown")),
         blast_radius=(assemble_g or {}).get("blast_radius"),
     )
@@ -1172,7 +1188,7 @@ def handle_certify(s: StepCtx) -> tuple[Ev, dict[str, Any]]:
     digest = s.run.patch_digest
     if digest is None:
         raise TaskError("CERTIFY without a patch digest")
-    worst = Verdict(_prior_worst(s.conn, digest) or Verdict.PASS.value)
+    worst = Verdict(_prior_worst(s.conn, s.run.run_id, digest) or Verdict.PASS.value)
     key = s.kernel.signing_key()
 
     def fn() -> dict[str, Any]:
@@ -1311,10 +1327,10 @@ class Kernel:
                     if digest is None:
                         raise TaskError("verdict action without a patch digest")
                     row = s.conn.execute(
-                        "SELECT warden_record_verdict(%s, %s) AS worst", (digest, a.arg)
+                        "SELECT warden_record_run_verdict(%s, %s, %s) AS worst", (s.run.run_id, digest, a.arg)
                     ).fetchone()
                     if row is None:
-                        raise TaskError("warden_record_verdict returned no row")
+                        raise TaskError("warden_record_run_verdict returned no row")
                     db_worst = Verdict(row["worst"])
                     # The DB is authoritative for X7; the ctx mirrors it.
                     new_ctx = RunCtx.from_json({**new_ctx.to_json(), "digest_worst": db_worst.value})
