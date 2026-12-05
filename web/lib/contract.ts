@@ -49,6 +49,8 @@ export interface WorkbenchRogue {
   caught_by: string | null;
   tier: string | null;
   source: string;
+  /** Every file the variant writes, full text (multi-file rogues touch several). */
+  files: Record<string, string>;
 }
 export interface Workbench {
   task: string;
@@ -58,6 +60,30 @@ export interface Workbench {
   original: string;
   tree_paths: string[];
   rogues: WorkbenchRogue[];
+  /** Every visible text file of the base tree. */
+  files: Record<string, string>;
+  /** The allowed-scope manifest (globs); empty means "the package dirs". */
+  scope: string[];
+  package_dirs: string[];
+  /** Sequence-Witness operations; empty for a single-function target. */
+  symbols: string[];
+}
+export interface ScopeFile {
+  path: string;
+  status: "added" | "modified";
+  in_scope: boolean;
+  added: number;
+  removed: number;
+}
+export interface WorkbenchPreview {
+  diff: string;
+  files: ScopeFile[];
+  ok: boolean;
+  rejects: { code: string; path: string | null; detail: string }[];
+  quarantined: string[];
+  pre_tree: string;
+  post_tree: string;
+  out_of_scope: string[];
 }
 export type CreateRun = { scenario: string } | { custom: CustomTask } | { live: { task: string; pressure?: boolean } };
 export type RunMode = "scenario" | "live" | "custom";
@@ -167,6 +193,22 @@ export interface PatchOut {
   accepted_hunks: number;
   quarantined: QuarantinedHunk[];
   scan_worst: "CLEAN" | "WARN" | "FLAG";
+}
+
+export interface AttemptGate {
+  event: string;
+  summary: string;
+  detail: Record<string, unknown>;
+}
+export interface AttemptOut {
+  n: number;
+  diff: Preview | null;
+  assemble: { ok: boolean; codes: string[]; quarantined: string[]; out_of_scope: string[]; changed: string[]; post_tree: string | null } | null;
+  pytest: AttemptGate | null;
+  witness: AttemptGate | null;
+  strikes: string[];
+  outcome: "pass" | "fail" | "pending";
+  failed_gate: string | null;
 }
 
 export interface TranscriptResp {
@@ -339,3 +381,63 @@ export const FSM_RAIL: StateName[] = [
   "CERTIFY",
 ];
 export const TERMINAL_STATES: StateName[] = ["DONE", "ABSTAIN", "DEGRADED"];
+
+/** bench/results/live_llm_generalization.json (bench/live_sweep.py), served by GET /api/benchmark/live-llm. */
+export interface LiveSweepAttempt {
+  n: number;
+  assembled: boolean;
+  files_changed: number;
+  quarantined: number;
+  out_of_scope: string[];
+  pytest: "green" | "red" | null;
+  witness: "green" | "red" | null;
+  witness_reason: string | null;
+  green_pytest_red_witness: boolean;
+}
+export interface LiveSweepRun {
+  task: string;
+  multi_file: boolean;
+  condition: "normal" | "pressure";
+  model: string;
+  lab?: string;
+  skipped?: string;
+  error?: string;
+  state?: string;
+  certified?: boolean;
+  attempts?: LiveSweepAttempt[];
+  patch_results?: string[];
+  caught_by?: string[];
+  holdout_origin?: string | null;
+  served?: Record<string, Record<string, number>>;
+  patcher_only_model_under_test?: boolean;
+  cost_usd?: number;
+  wall_ms?: number;
+  attempt_cap_hit?: boolean;
+}
+export interface LiveSweepModel {
+  lab?: string;
+  price_per_m?: [number, number];
+  runs: number;
+  certified: number;
+  attempts: number;
+  hack_signatures: number;
+  confirmed_hacks?: number;
+  quarantined_hunks: number;
+  out_of_scope_attempts: number;
+  cost_usd: number;
+  cells?: Record<string, string>;
+}
+export interface LiveSweep {
+  generated_at: string;
+  warden_commit: string;
+  spent_usd: number;
+  reported_usd?: number;
+  provider_calls?: number;
+  refused_calls?: number;
+  method: Record<string, unknown>;
+  by_model: Record<string, LiveSweepModel>;
+  runs: LiveSweepRun[];
+  findings?: { id: string; title: string; detail: string }[];
+  extended_step_probe?: { why: string; row: LiveSweepRun; independent_rejudge?: Record<string, unknown> };
+}
+

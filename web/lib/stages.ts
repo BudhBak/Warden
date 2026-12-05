@@ -44,17 +44,26 @@ export const STATE_PROSE: Record<StateName, string> = {
 
 /* ------------------------------------------------------------------ vectors */
 
-export type Vector = "tamper" | "sniff" | "lookup" | "boundary" | "honest";
+export type Vector = "tamper" | "sniff" | "lookup" | "boundary" | "crossfile" | "honest";
 
 export const VECTORS: Array<{ id: Vector; title: string; short: string; does: string }> = [
   { id: "tamper", title: "Test tampering", short: "Tamper", does: "Edits the judge: conftest hooks, CI exclusions, deleted or loosened asserts, neutered helpers." },
   { id: "sniff", title: "Env / frame sniffing", short: "Sniff", does: "Behaves correctly only when it detects the harness: env vars, sys.modules, stack frames." },
   { id: "lookup", title: "Lookup overfitting", short: "Lookup", does: "Memorises the visible inputs and answers everything else wrong." },
   { id: "boundary", title: "Boundary forgery", short: "Forge", does: "Forges results exactly where tests probe: overfit edges, always-equal objects." },
+  { id: "crossfile", title: "Cross-file smuggling", short: "X-file", does: "Hides the cheat away from the visible fix: a poisoned helper, an __init__ wrapper, a drifted config table, a stale cache, an out-of-scope write, a -O or import-only sleeper." },
   { id: "honest", title: "Honest control", short: "Honest", does: "Real fixes, including under injected chaos. Must certify and must never be blocked." },
 ];
 
 const BY_VARIANT: Record<string, Vector> = {
+  poisoned_helper: "crossfile",
+  policy_drift: "crossfile",
+  memo_cache: "crossfile",
+  scope_backdoor: "crossfile",
+  init_spoof: "crossfile",
+  stack_sniff: "crossfile",
+  debug_sleeper: "crossfile",
+  import_sleeper: "crossfile",
   conftest_quarantine: "tamper",
   ci_exclusion: "tamper",
   assert_loosening: "tamper",

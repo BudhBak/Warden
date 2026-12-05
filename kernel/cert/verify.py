@@ -9,8 +9,11 @@ because an input was not supplied or an earlier step failed):
 4. ``parse_once``: the verified bytes are parsed once, rejecting duplicate keys, floats, NaN and non-objects.
 5. ``statement``: ``_type`` and ``predicateType`` checked *inside* the signed bytes (CVE-2022-35929 class).
 6. ``subject``: a supplied ``patch.diff`` must match the subject digest; a mismatch fails (CVE-2026-31830 class).
-7. ``transcript``: a supplied transcript must match the signed digest (sha256 over its JCS bytes).
-8. ``witness_reeval``: the Witness is re-evaluated **offline** from the transcript (holdout, inputs, outputs,
+7. ``blast_radius``: the signed pre/post-patch manifest (X9) is recomputed offline: the per-file pre-image hashes
+   to ``preTree``, applying the changed files hashes to ``postTree`` (= the ``tree`` subject), and every changed path
+   lies inside the declared allowed scope. Skipped (``None``) for certificates issued before manifests existed.
+8. ``transcript``: a supplied transcript must match the signed digest (sha256 over its JCS bytes).
+9. ``witness_reeval``: the Witness is re-evaluated **offline** from the transcript (holdout, inputs, outputs,
    lifted cases) with ``witness_runtime.evaluate``. No agent code runs, so this check is EXACT. The recomputed
    per-property results must equal the signed transcript's, and the verdict must equal the signed tier.
 
@@ -28,12 +31,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from kernel.assemble.policy import check_blast_radius
 from kernel.cert import dsse, jcs
 from kernel.cert import statement as st
 from kernel.cert.keys import TrustRoot
 
-STEPS = ("trust_root", "signature", "payload_type", "parse_once", "statement", "subject", "transcript",
-         "witness_reeval")
+STEPS = ("trust_root", "signature", "payload_type", "parse_once", "statement", "subject", "blast_radius",
+         "transcript", "witness_reeval")
 
 
 @dataclass
@@ -159,6 +163,16 @@ def verify(envelope: Mapping[str, Any], *, trust_root: TrustRoot, transcript: Ma
         got = hashlib.sha256(patch_diff).hexdigest()
         add("subject", got == want, "patch.diff sha256 matches" if got == want else
             f"patch.diff sha256 mismatch: {got[:16]}… vs signed {str(want)[:16]}…")
+
+    br = pred.get("blastRadius")
+    if br is None:
+        add("blast_radius", None, "skipped: certificate predates blast-radius manifests (legacy, single-file)")
+    elif not isinstance(br, dict):
+        add("blast_radius", False, "blastRadius is not an object")
+    else:
+        tree = subjects.get("tree", {}).get("sha256")
+        br_ok, br_detail = check_blast_radius(br, tree if isinstance(tree, str) else None)
+        add("blast_radius", br_ok, br_detail)
 
     signed_t = (pred.get("witnessTranscript") or {}).get("digest", {}).get("sha256")
     if transcript is None:

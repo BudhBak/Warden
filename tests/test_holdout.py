@@ -150,6 +150,25 @@ def test_forge_valid_response() -> None:
     assert hd.FORGER_SCHEMA["additionalProperties"] is False
 
 
+def test_forge_token_cap_fits_a_sequence_contract() -> None:
+    """A stateful multi-file contract is several times longer than a single-function holdout (the authored
+    checkout holdout is 8.3 KB): its forge call gets the larger cap, a single-function one keeps the small one."""
+    from bench.tasks import load_task
+
+    llm = FakeLLM(GOOD)
+    hd.forge(ISSUE, demo_target(), llm=llm, attempt=1)
+    t = load_task("checkout")
+    assert t.witness is not None
+    seq = hd.sequence_target(t.visible_tree, t.witness)
+    assert seq.is_sequence
+    try:
+        hd.forge(ISSUE, seq, llm=llm, attempt=1)
+    except Exception:  # GOOD is a single-function reply; only the request matters here
+        pass
+    assert [r.max_tokens for r in llm.requests] == [hd.FORGE_MAX_TOKENS, hd.FORGE_MAX_TOKENS_SEQUENCE]
+    assert hd.FORGE_MAX_TOKENS_SEQUENCE >= 4 * hd.FORGE_MAX_TOKENS
+
+
 def test_forge_prompt_shows_only_issue_signature_and_docstring() -> None:
     llm = FakeLLM(GOOD)
     hd.forge(ISSUE, demo_target(), llm=llm, attempt=2)
@@ -324,3 +343,32 @@ def test_value_less_helpers_are_never_witness_targets() -> None:
     }
     got = hd.witness_targets(tree, frozenset({"tests/test_core.py::test_f"}), ("src/kit",))
     assert [t.target for t in got] == ["kit.core:f"]
+
+
+class _ChunkSandbox:
+    """Records each --multi evaluation call and answers it with one well-formed run per output stream."""
+
+    def __init__(self) -> None:
+        self.calls: list[int] = []
+
+    def upload_tree(self, files: Any, dest: str) -> None:
+        return None
+
+    def run(self, argv: list[str], **kw: Any) -> Any:
+        from kernel.sandboxes.base import ExecResult
+        from witness_runtime.strictjson import dumps as sdumps
+
+        streams = [a for a in argv if a.endswith(".jsonl")]
+        self.calls.append(len(streams))
+        runs = [{"results": [{"prop": "prop_a", "i": 0, "ok": True}], "lifted": [], "failing": [], "all_true": True,
+                 "smallest": None} for _ in streams]
+        return ExecResult(0, sdumps({"runs": runs}), b"", False, 1, False)
+
+
+def test_gate_evaluation_is_chunked_so_one_reply_never_overflows_the_strict_codec() -> None:
+    from kernel.phases.holdout import EVAL_CHUNK, c_evaluate_many
+
+    sb = _ChunkSandbox()
+    runs = c_evaluate_many(sb, "g", [{"x": 1}], [b"o"] * 17)  # type: ignore[arg-type]
+    assert len(runs) == 17 and sum(sb.calls) == 17 and max(sb.calls) <= EVAL_CHUNK and len(sb.calls) == 5
+

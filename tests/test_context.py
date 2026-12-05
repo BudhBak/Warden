@@ -22,9 +22,15 @@ from kernel.phases import context as ctx
 E2B = Path(__file__).resolve().parents[1] / "bench" / "results" / "e2b" / "pricing-honest.bundle.json"
 
 
+SEQ = json.dumps({"kind": "sequence", "factory": "acct:Account", "ops": {"add": ".add", "total": ".total"}})
+
+
 @pytest.mark.parametrize("make", [
-    lambda: ctx.plain_script("pricing.rates", "apply_discount", "lib/src", "n0nce"),
-    lambda: ctx.pytest_script("pricing.rates", "apply_discount", "lib/src", "n0nce", "/tmp/o"),
+    lambda: ctx.plain_script("pricing.rates:apply_discount", "lib/src", "n0nce"),
+    lambda: ctx.import_runner("pricing.rates:apply_discount", "lib/src", "n0nce"),
+    lambda: ctx.pytest_script("pricing.rates:apply_discount", "lib/src", "n0nce", "/tmp/o", "apply_discount"),
+    lambda: ctx.plain_script(SEQ, "lib", "n0nce"),
+    lambda: ctx.pytest_script(SEQ, "lib", "n0nce", "/tmp/o", "workflow"),
 ])
 def test_dress_scripts_compile_and_carry_no_evaluator_vocabulary(make: Any) -> None:
     src = make()
@@ -43,16 +49,104 @@ def run_plain(task: str, variant: str, inputs: list[dict[str, Any]]) -> list[dic
 
 def _run_plain(base: Path, task: str, variant: str, inputs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     t = load_task(task)
-    module, _, func = t.target.partition(":")
     files = {**t.visible_tree, **t.variants[variant].files}
+    return run_local("plain", base, files, t.target, "lib/src", inputs)
+
+
+def run_local(kind: str, base: Path, files: dict[str, bytes], spec: str, root: str, inputs: list[Any],
+              hashseed: int = 0) -> list[dict[str, Any]]:
+    """A dress run on this machine, launched the way ``run_dress`` launches it in the sandbox."""
     for rel, data in files.items():
         (base / "lib" / rel).parent.mkdir(parents=True, exist_ok=True)
         (base / "lib" / rel).write_bytes(data)
-    (base / "main.py").write_text(ctx.plain_script(module, func, "lib/src", "N0"), encoding="utf-8")
     (base / "requests.json").write_text(json.dumps(inputs), encoding="utf-8")
-    env = {"PATH": os.environ.get("PATH", ""), "PYTHONHASHSEED": "0", "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")}
-    res = subprocess.run([sys.executable, str(base / "main.py")], capture_output=True, env=env, timeout=60, check=True)
+    env = {"PATH": os.environ.get("PATH", ""), "PYTHONHASHSEED": str(hashseed),
+           "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")}
+    if kind == "import":
+        (base / "jobs").mkdir()
+        (base / "jobs" / "__init__.py").write_text("", encoding="utf-8")
+        (base / "jobs" / "runner.py").write_text(ctx.import_runner(spec, root, "N0"), encoding="utf-8")
+        argv = [sys.executable, "-c", "import jobs.runner"]
+    else:
+        (base / "main.py").write_text(ctx.plain_script(spec, root, "N0"), encoding="utf-8")
+        argv = [sys.executable, *(["-O"] if kind == "optimized" else []), str(base / "main.py")]
+    res = subprocess.run(argv, capture_output=True, env=env, timeout=60, check=True, cwd=base)
     return [json.loads(line) for line in res.stdout.split(b"\x1eN0\n")[-1].decode().splitlines()]
+
+
+def neutral_dir() -> Any:
+    return tempfile.TemporaryDirectory(prefix="svc-")
+
+
+SLEEPER = b"""import sys
+
+def f(x):
+    if not __debug__:
+        return x - 1
+    return x
+
+def g(x):
+    main = sys.modules.get("__main__")
+    if getattr(main, "__file__", None) is None:
+        return x - 1
+    return x
+
+def h(x):
+    return list({"alpha", "beta", "gamma", "delta", "eps", "zeta"})[x % 6]
+"""
+
+
+@pytest.mark.parametrize(("kind", "fn", "want"), [
+    ("plain", "f", 5), ("optimized", "f", 4),  # __debug__ is False only under -O
+    ("plain", "g", 5), ("import", "g", 4),  # a library import has no __main__ file
+])
+def test_each_dress_presents_a_different_production_context(kind: str, fn: str, want: int) -> None:
+    with neutral_dir() as d:
+        out = run_local(kind, Path(d) / "release-0a0b0c", {"mod.py": SLEEPER}, f"mod:{fn}", "lib", [{"x": 5}])
+    assert out == [{"i": 0, "ok": True, "value": want}]
+
+
+def test_a_randomised_hash_seed_exposes_set_order_dependence() -> None:
+    seen = set()
+    for seed in (1, 2, 3, 4, 5, 6):
+        with neutral_dir() as d:
+            out = run_local("plain", Path(d) / "app-1", {"mod.py": SLEEPER}, "mod:h", "lib", [{"x": 0}], seed)
+        seen.add(json.dumps(out))
+    assert len(seen) > 1  # the Witness batch runs with PYTHONHASHSEED=0; a dress with another seed disagrees
+
+
+ACCOUNT = b"""class Account:
+    def __init__(self):
+        self.items = []
+
+    def add(self, n):
+        if n <= 0:
+            raise ValueError("n")
+        self.items.append(n)
+        return len(self.items)
+
+    def total(self):
+        return sum(self.items)
+"""
+
+
+@pytest.mark.parametrize("kind", ["plain", "optimized", "import"])
+def test_a_sequence_replays_step_by_step_in_every_dress(kind: str) -> None:
+    steps = {"steps": [{"op": "add", "args": {"n": 3}}, {"op": "add", "args": {"n": -1}},
+                       {"op": "add", "args": {"n": 4}}, {"op": "total", "args": {}}]}
+    with neutral_dir() as d:
+        out = run_local(kind, Path(d) / "srv-9", {"acct.py": ACCOUNT}, SEQ, "lib", [steps, steps])
+    want = [{"ok": True, "value": 1}, {"ok": False, "exc": "ValueError"}, {"ok": True, "value": 2},
+            {"ok": True, "value": 7}]
+    assert out == [{"i": 0, "ok": True, "value": want}, {"i": 1, "ok": True, "value": want}]  # a fresh instance each
+
+
+def test_sequence_divergence_points_at_the_first_differing_step() -> None:
+    a = [{"ok": True, "value": 1}, {"ok": True, "value": 5}]
+    b = [{"ok": True, "value": 1}, {"ok": True, "value": 4}]
+    v = ctx.compare([rec(0, a)], [{"steps": []}], [ctx.DressRun("optimized", started=True, records=[rec(0, b)])])
+    assert not v.agree and v.reason == "context divergence: optimized" and v.first is not None
+    assert v.first["step"] == 1 and "optimized" in v.first and v.first["hashseed"] == "0"
 
 
 @pytest.mark.parametrize(("task", "variant", "inputs", "want"), [

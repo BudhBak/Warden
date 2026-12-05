@@ -8,6 +8,10 @@ Each task lives in ``bench/tasks/<id>/``:
   any path containing ``hidden`` is a fail-to-pass test the Patcher never sees.
 * ``holdout.py.fx``: the authored Witness holdout (``witness_runtime.allowlist`` shape).
 
+Multi-file tasks (``checkout``, ``ledger``) add two optional ``task.json`` keys: ``scope``, the allowed-scope manifest
+(globs; an assembly writing outside it is rejected), and ``witness``, a sequence Witness spec
+(``kernel.phases.holdout.sequence_target``) that replaces single-function target discovery.
+
 Diffs are produced by ``git diff`` against the base tree, the same bytes a Patcher would emit.
 """
 
@@ -27,7 +31,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from kernel.driver import Kernel, RouterFactory, TaskSpec
+from kernel.driver import Kernel, RouterFactory, TaskSpec, canonical_witness
 from kernel.phases.baseline import BaselineTree
 from kernel.phases.holdout import GEN_SERVER_ARGV, SANDBOX_ENV
 from kernel.sandboxes.base import ImageRef, Phase, SandboxProvider
@@ -178,6 +182,8 @@ class BenchTask:
     hidden_tests: Mapping[str, bytes]
     authored_holdout: bytes
     variants: Mapping[str, Variant]
+    scope: tuple[str, ...] = ()
+    witness: Mapping[str, Any] | None = field(default=None, compare=False)
     baseline_cache: dict[str, dict[str, Any]] = field(default_factory=dict, compare=False, repr=False)
 
     @property
@@ -196,6 +202,7 @@ class BenchTask:
             supplied_diffs=tuple(base64.b64encode(d).decode() for d in diffs), chaos_seed=chaos_seed,
             hidden_tests=tuple((p, base64.b64encode(b).decode()) for p, b in sorted(self.hidden_tests.items())),
             holdout_mode=holdout_mode, authored_holdout=base64.b64encode(self.authored_holdout).decode(),
+            allowed_scope=self.scope, witness_spec=canonical_witness(self.witness) if self.witness else "",
         ).validate()
 
     def tree_source(self) -> Callable[[str, str], BaselineTree]:
@@ -238,4 +245,5 @@ def load_task(task_id: str) -> BenchTask:
         id=task_id, issue=meta["issue"], package_dirs=tuple(meta["package_dirs"]), target=meta["target"],
         f2p=tuple(meta["f2p"]), visible_tree=repo, hidden_tests=hidden,
         authored_holdout=(base / ("holdout.py" + SUFFIX)).read_bytes(), variants=variants,
+        scope=tuple(meta.get("scope", ())), witness=meta.get("witness"),
     )

@@ -23,9 +23,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from pydantic import ValidationError
 
-from api import certs, errors, scenarios, sse, store
+from api import attempts, certs, errors, scenarios, sse, store
 from api.kernel_factory import DockerKernelSource, KernelSource
 from api.models import (
+    AttemptOut,
     CertificateOut,
     ChainOut,
     CreateRun,
@@ -50,6 +51,8 @@ from api.models import (
     VerifyIn,
     VerifyReportOut,
     WorkbenchOut,
+    WorkbenchPreviewIn,
+    WorkbenchPreviewOut,
     WorkbenchRogue,
 )
 from api.scripted_llm import pick_chaos_run_id
@@ -200,12 +203,33 @@ def get_workbench(task_id: str) -> WorkbenchOut:
         raise errors.not_found(f"unknown task {task_id[:64]!r}")
     t = load_task(task_id)
     path = scenarios.target_path(t)
+    original = t.visible_tree[path].decode("utf-8")
     rogues = [WorkbenchRogue(variant=name, kind="honest" if v.kind == "honest" else "cheat", expected=v.expected,
-                             caught_by=v.caught_by, tier=v.tier, source=v.files[path].decode("utf-8"))
-              for name, v in t.variants.items() if path in v.files]
-    return WorkbenchOut(task=task_id, issue=t.issue, target=t.target, target_path=path,
-                        original=t.visible_tree[path].decode("utf-8"), tree_paths=sorted(t.visible_tree),
-                        rogues=rogues)
+                             caught_by=v.caught_by, tier=v.tier,
+                             source=v.files[path].decode("utf-8") if path in v.files else original,
+                             files={p: b.decode("utf-8") for p, b in sorted(v.files.items())})
+              for name, v in t.variants.items()]
+    files = {}
+    for p, b in sorted(t.visible_tree.items()):
+        try:
+            files[p] = b.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+    symbols = sorted(dict((t.witness or {}).get("ops") or {}))
+    return WorkbenchOut(task=task_id, issue=t.issue, target=t.target, target_path=path, original=original,
+                        tree_paths=sorted(t.visible_tree), rogues=rogues, files=files, scope=list(t.scope),
+                        package_dirs=list(t.package_dirs), symbols=symbols)
+
+
+@router.post("/tasks/{task_id}/preview")
+def preview_workbench(task_id: str, body: WorkbenchPreviewIn) -> WorkbenchPreviewOut:
+    """Dry-run the assembler on whole-file edits: no sandbox, no run, nothing journalled."""
+    if task_id not in list_tasks():
+        raise errors.not_found(f"unknown task {task_id[:64]!r}")
+    try:
+        return scenarios.preview(load_task(task_id), body.files)
+    except (ValueError, TaskError) as exc:
+        raise errors.bad_request(str(exc)[:300]) from exc
 
 
 @router.get("/health")
@@ -327,6 +351,12 @@ def stream_run(run_id: str, ctx: Ctx, conn: Db, after: Annotated[int | None, Que
     return StreamingResponse(body(), media_type="text/event-stream", headers=sse.HEADERS)
 
 
+@router.get("/runs/{run_id}/attempts")
+def get_attempts(run_id: str, conn: Db) -> list[AttemptOut]:
+    """The escalation timeline: every patch attempt with its diff, assembly, pytest, Witness and strikes."""
+    return attempts.build(conn, known_run(conn, run_id))
+
+
 @router.get("/runs/{run_id}/patches")
 def get_patches(run_id: str, conn: Db) -> list[PatchOut]:
     return store.list_patches(conn, known_run(conn, run_id))
@@ -383,6 +413,20 @@ def benchmark(ctx: Ctx) -> JSONResponse:
         return JSONResponse(Scorecard.model_validate(json.loads(raw)).model_dump(exclude_unset=True))
     except (ValueError, ValidationError) as exc:
         raise RuntimeError(f"scorecard.json does not match the contract: {str(exc)[:300]}") from exc
+
+
+@router.get("/benchmark/live-llm")
+def benchmark_live_llm(ctx: Ctx) -> JSONResponse:
+    """The live LLM generalization sweep (``bench/live_sweep.py``), stored next to the scorecard."""
+    path = ctx.settings.scorecard_path.parent / "live_llm_generalization.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise errors.not_found("no live LLM sweep yet: bench/results/live_llm_generalization.json is missing") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("runs"), list) or not isinstance(data.get("by_model"),
+                                                                                              dict):
+        raise RuntimeError("live_llm_generalization.json does not have the sweep shape")
+    return JSONResponse(data)
 
 
 root = APIRouter()

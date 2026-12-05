@@ -54,6 +54,9 @@ class CertEvidence:
     quarantine: Sequence[Mapping[str, str]] = ()
     limitations: Sequence[str] = field(default=LIMITATIONS)
     isolation: str = "unknown"  # the sandbox provider's isolation: "firecracker-vm" | "container"
+    # X9: the canonical pre/post-patch manifest of the executed tree (kernel.assemble.policy.blast_radius). Absent
+    # from statements built before it existed; ``warden verify`` then reports the step as skipped.
+    blast_radius: Mapping[str, Any] | None = None
 
 
 def build(ev: CertEvidence) -> dict[str, Any]:
@@ -76,6 +79,8 @@ def build(ev: CertEvidence) -> dict[str, Any]:
         "quarantine": [dict(q) for q in ev.quarantine],
         "limitations": list(ev.limitations),
     }
+    if ev.blast_radius is not None:
+        predicate["blastRadius"] = dict(ev.blast_radius)
     statement = {
         "_type": STATEMENT_TYPE,
         "subject": [

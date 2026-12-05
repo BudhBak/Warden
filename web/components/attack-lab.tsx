@@ -130,7 +130,7 @@ function ExploitTile({ s, busy, onRun, i = 0 }: { s: ScenarioSummary; busy: bool
 
 /* ------------------------------------------------------------ threat matrix */
 
-const COLS = "md:grid-cols-[minmax(11rem,1.3fr)_repeat(5,minmax(0,1fr))]";
+const COLS = "md:grid-cols-[minmax(11rem,1.3fr)_repeat(6,minmax(0,1fr))]";
 
 function Cell({ items }: { items: ScenarioSummary[] }) {
   if (!items.length) return <span className="font-mono text-faint">·</span>;
@@ -333,7 +333,9 @@ export function AttackLab() {
   const { busy, err, errKind, start, clearErr } = useLaunch();
   const [drawer, setDrawer] = useState(false);
   const data = scen.data;
-  const featured = data?.filter((s) => s.group !== "bench") ?? [];
+  const featuredAll = data?.filter((s) => s.group !== "bench") ?? [];
+  const featured = featuredAll.filter((s) => !s.id.startsWith("mf-"));
+  const multi = featuredAll.filter((s) => s.id.startsWith("mf-"));
   const bench = data?.filter((s) => s.group === "bench") ?? [];
   const hero = featured.find((s) => s.id === "mock-any") ?? featured.find((s) => s.kind === "cheat");
 
@@ -407,6 +409,23 @@ export function AttackLab() {
           </div>
         </section>
       )}
+
+      {multi.length ? (
+        <section aria-label="Multi-file rogues" data-testid="multi-file-presets">
+          <div className="mb-2 flex flex-wrap items-baseline gap-3">
+            <h2 className="label">Multi-file rogues</h2>
+            <span className="text-[11px] text-faint">17-file packages; the honest fix spans five files and every cheat hides across modules</span>
+            <Link href="/workbench" className="ml-auto text-[11px] text-muted underline-offset-2 hover:text-fg hover:underline">
+              open them in the workbench →
+            </Link>
+          </div>
+          <div className="grid grid-cols-1 gap-px overflow-hidden rounded-pane border border-line bg-line sm:grid-cols-2 xl:grid-cols-4">
+            {multi.map((s, i) => (
+              <ExploitTile key={s.id} i={i} s={s} busy={busy !== null} onRun={() => void start(s.id, { scenario: s.id })} />
+            ))}
+          </div>
+        </section>
+      ) : null}
 
       {bench.length ? <ThreatMatrix items={bench} tasks={tasks.data} busy={busy !== null} onRun={(id) => void start(id, { scenario: id })} /> : null}
 

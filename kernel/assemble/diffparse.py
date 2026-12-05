@@ -59,6 +59,7 @@ class RejectCode(StrEnum):
     BIDI_OR_ZERO_WIDTH = "BIDI_OR_ZERO_WIDTH"
     SHADOWS_MODULE = "SHADOWS_MODULE"
     PREAMBLE_HEADER = "PREAMBLE_HEADER"
+    OUT_OF_SCOPE = "OUT_OF_SCOPE"  # the task declares an allowed-scope manifest and the diff writes outside it
 
 
 class DenyCode(StrEnum):

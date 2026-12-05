@@ -162,7 +162,7 @@ export function BrowserVerifyPanel({
           {report.checks.map((c, i) => {
             const sev: Sev = !report.supported ? "warn" : c.ok === true ? "pass" : c.ok === false ? "fail" : "skip";
             return (
-              <li key={`${c.name}-${String(c.ok)}`} style={{ animationDelay: `${i * 45}ms` }} className={cn("grid animate-arrive grid-cols-[1rem_6.5rem_1fr] items-baseline gap-3 px-4 py-1.5 sm:grid-cols-[1rem_8rem_1fr]", c.ok === false && "bg-fail/[0.07]")}>
+              <li key={`${c.name}-${String(c.ok)}`} data-check={c.name} data-ok={String(c.ok)} style={{ animationDelay: `${i * 45}ms` }} className={cn("grid animate-arrive grid-cols-[1rem_6.5rem_1fr] items-baseline gap-3 px-4 py-1.5 sm:grid-cols-[1rem_8rem_1fr]", c.ok === false && "bg-fail/[0.07]")}>
                 <Glyph sev={sev} />
                 <code className={cn("font-mono text-code", c.ok === false ? "text-fail" : "text-fg")}>{c.name}</code>
                 <span className="min-w-0 break-words text-ui text-muted">{escapeControl(c.detail)}</span>

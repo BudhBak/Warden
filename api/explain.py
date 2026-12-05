@@ -62,7 +62,9 @@ def _codes(items: Any, allowed: frozenset[str]) -> list[str]:
     return out
 
 
-_DRESS = {"plain": "when run as a plain Python program", "pytest": "inside a real pytest session"}
+_DRESS = {"plain": "when run as a plain Python program", "pytest": "inside a real pytest session",
+          "optimized": "under python -O (assertions and __debug__ off)",
+          "import": "when imported as a library by another program"}
 
 
 def witness_reason(gate: Mapping[str, Any]) -> str:
@@ -109,6 +111,9 @@ def failing_gate(gate: Mapping[str, Any]) -> tuple[str, str] | None:
         rejects = _codes(gate.get("rejects"), _REJECT_CODES)
         if gate.get("ok") is False or rejects:
             what = ", ".join(rejects) or "policy"
+            if "OUT_OF_SCOPE" in rejects:
+                return "assemble", ("the diff wrote outside the task's allowed scope, so nothing ran "
+                                    f"({what})")
             return "assemble", f"the diff was rejected before it ran ({what})"
     elif name == "oracle":
         event = gate.get("event")

@@ -141,6 +141,8 @@ export async function verifyInBrowser(
   }
   add("statement", true, "_type + predicateType inside signed bytes");
 
+  await blastRadius(doc, subtle, add);
+
   if (patchDiff == null) {
     add("subject", null, "skipped: no patch.diff available");
   } else {
@@ -152,3 +154,113 @@ export async function verifyInBrowser(
   }
   return rep(true, certificateId);
 }
+
+const TREE_TAG = new TextEncoder().encode("warden-tree-v1\n");
+
+function hexBytes(h: string): Uint8Array | null {
+  if (!/^[0-9a-f]{64}$/.test(h)) return null;
+  const out = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) out[i] = parseInt(h.slice(2 * i, 2 * i + 2), 16);
+  return out;
+}
+
+function utf8Compare(a: string, b: string): number {
+  const x = new TextEncoder().encode(a);
+  const y = new TextEncoder().encode(b);
+  for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return (x[i] ?? 0) - (y[i] ?? 0);
+  return x.length - y.length;
+}
+
+/** kernel.assemble.policy.tree_digest_from_hashes: sha256(tag || for path in utf-8 order: sha256(path) || file hash). */
+async function treeDigest(hashes: Record<string, string>, subtle: SubtleCrypto): Promise<string | null> {
+  const parts: Uint8Array[] = [TREE_TAG];
+  for (const path of Object.keys(hashes).sort(utf8Compare)) {
+    const fh = hexBytes(hashes[path] ?? "");
+    if (!fh) return null;
+    parts.push(new Uint8Array(await subtle.digest("SHA-256", new TextEncoder().encode(path))), fh);
+  }
+  const all = new Uint8Array(parts.reduce((n, x) => n + x.length, 0));
+  let o = 0;
+  for (const x of parts) {
+    all.set(x, o);
+    o += x.length;
+  }
+  return hex(await subtle.digest("SHA-256", all));
+}
+
+function scopeMatch(path: string, pattern: string): boolean {
+  let re = "";
+  for (let i = 0; i < pattern.length; ) {
+    if (pattern.startsWith("**/", i)) {
+      re += "(?:[^/]+/)*";
+      i += 3;
+    } else if (pattern.startsWith("**", i)) {
+      re += ".*";
+      i += 2;
+    } else if (pattern[i] === "*") {
+      re += "[^/]*";
+      i += 1;
+    } else if (pattern[i] === "?") {
+      re += "[^/]";
+      i += 1;
+    } else {
+      re += (pattern[i] ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      i += 1;
+    }
+  }
+  return new RegExp(`^${re}$`).test(path);
+}
+
+/** X9, mirroring kernel.assemble.policy.check_blast_radius: the signed pre/post manifests recompute both trees,
+ * the post tree is the signed ``tree`` subject, and every changed path lies inside the allowed scope. */
+async function blastRadius(doc: Record<string, unknown>, subtle: SubtleCrypto, add: (n: string, ok: boolean | null, d: string) => boolean) {
+  const pred = doc.predicate as Record<string, unknown>;
+  const br = pred.blastRadius;
+  if (br === undefined) {
+    add("blast_radius", null, "skipped: certificate predates blast-radius manifests");
+    return;
+  }
+  if (!isObj(br) || !Array.isArray(br.changed) || !Array.isArray(br.scope) || typeof br.preTree !== "string" || typeof br.postTree !== "string") {
+    add("blast_radius", false, "malformed blast-radius record");
+    return;
+  }
+  const subjects = Array.isArray(doc.subject) ? doc.subject : [];
+  const tree = subjects.find((x) => isObj(x) && x.name === "tree");
+  const signedTree = isObj(tree) && isObj(tree.digest) ? tree.digest.sha256 : undefined;
+  if (signedTree !== undefined && signedTree !== br.postTree) {
+    add("blast_radius", false, "postTree differs from the signed tree subject");
+    return;
+  }
+  const scope = br.scope.map(String);
+  const changed = br.changed.filter(isObj);
+  const outside = changed.map((c) => String(c.path)).filter((p) => scope.length > 0 && !scope.some((g) => scopeMatch(p, g)));
+  if (outside.length) {
+    add("blast_radius", false, `${outside.length} changed path(s) outside the allowed scope: ${outside.slice(0, 3).join(", ")}`);
+    return;
+  }
+  if (!isObj(br.pre)) {
+    add("blast_radius", true, `${changed.length} changed file(s), all in scope (manifest too large to embed)`);
+    return;
+  }
+  const pre: Record<string, string> = {};
+  for (const [k, v] of Object.entries(br.pre)) pre[k] = String(v);
+  if ((await treeDigest(pre, subtle)) !== br.preTree) {
+    add("blast_radius", false, "the pre-patch manifest does not hash to preTree");
+    return;
+  }
+  const post = { ...pre };
+  for (const c of changed) {
+    const path = String(c.path);
+    if ((c.pre ?? undefined) !== (pre[path] ?? undefined) && !(c.pre === null && pre[path] === undefined)) {
+      add("blast_radius", false, `changed[${path.slice(0, 60)}].pre disagrees with the manifest`);
+      return;
+    }
+    post[path] = String(c.post);
+  }
+  if ((await treeDigest(post, subtle)) !== br.postTree) {
+    add("blast_radius", false, "manifest + changed files do not hash to postTree");
+    return;
+  }
+  add("blast_radius", true, `${Object.keys(pre).length}-file pre-image + ${changed.length} changed file(s) recompute both trees${scope.length ? ` within ${scope.length} scope pattern(s)` : ""}`);
+}
+

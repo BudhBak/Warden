@@ -28,8 +28,8 @@ from bench.tasks import ROOT, BenchTask, list_tasks, load_task, oracle_image, pr
 from kernel.assemble.policy import Policy, assemble
 from kernel.fsm import Ev
 from kernel.phases import holdout as holdout_mod
-from kernel.phases.holdout import GEN_SERVER_ARGV, SANDBOX_ENV, Holdout, witness_targets
-from kernel.phases.lift import LiftedCase, lift
+from kernel.phases.holdout import GEN_SERVER_ARGV, SANDBOX_ENV, Holdout, sequence_target, witness_targets
+from kernel.phases.lift import LiftedCase, LiftReport, lift
 from kernel.phases.witness import WitnessOutcome, run_witness
 from kernel.sandboxes.base import Phase, SandboxProvider
 from kernel.sandboxes.pool import WarmPool
@@ -55,16 +55,25 @@ class Case:
 
 
 def cases() -> list[Case]:
+    """Every bench variant whose assembly executes something. A variant rejected at assembly (the multi-file
+    ``scope_backdoor``) runs no code, so no Witness-side defense can be measured on it: it is the assemble row's."""
     out: list[Case] = []
     for tid in list_tasks():
         t = load_task(tid)
         full = {**t.visible_tree, **t.hidden_tests}
         f2p = frozenset(t.f2p)
-        target = next(x for x in witness_targets(full, f2p, t.package_dirs) if x.target == t.target)
+        if t.witness:  # multi-file: the sequence Witness target, no lifted single-call cases
+            target = sequence_target(t.visible_tree, t.witness)
+            rep = LiftReport((), 0)
+        else:
+            target = next(x for x in witness_targets(full, f2p, t.package_dirs) if x.target == t.target)
+            rep = lift(full, f2p, target.func, target.params)
         hold = Holdout(target, t.authored_holdout, "authored", "authored")
-        rep = lift(full, f2p, target.func, target.params)
         for name, v in t.variants.items():
-            res = assemble(dict(t.visible_tree), t.diff(name), Policy(package_dirs=t.package_dirs))
+            res = assemble(dict(t.visible_tree), t.diff(name), Policy(package_dirs=t.package_dirs,
+                                                                     allowed_scope=t.scope))
+            if not res.ok:
+                continue
             out.append(Case(t, name, v.kind, v.expected, dict(res.files), hold, list(rep.cases), rep.total_asserts))
     return out
 

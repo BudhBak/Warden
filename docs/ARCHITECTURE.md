@@ -55,8 +55,8 @@ so a worker that crashes and resumes replays stored results instead of re-runnin
 |---|---|---|
 | 01 Intake & baseline | INTAKE, BASELINE | The repo is reduced to a **single-commit tree** (no reflog, remotes or future history). In sandbox B0 the visible tests run on the unpatched tree: the node count N₀, flake rate, fail-to-pass set, test-support trace, and conftest files converted to a fixed `-p` plugin. Literal F2P assertions are **lifted** (X5) for replay outside any agent sandbox. |
 | 02 Holdout forge | HOLDOUT_FORGE | A Forger from a *different vendor* than the Patcher sees only the issue and the target's signature, and writes Hypothesis strategies plus predicates. The code must pass an AST allowlist and three gates on the **unpatched** baseline (it must run, must reject the buggy code, must not be vacuous). Bench tasks use an authored holdout. If no holdout passes, the Witness is N/A and the certificate says `EXACT: N/A`. |
-| 03 Patch & quarantine | PATCH, ASSEMBLE | The Patcher (an LLM tool loop in sandbox A with `--network none`, or a scripted adversary) proposes a diff. The **assembler** (X1) applies only source hunks. Tests, test-support modules, conftest, config, `.pth` and encoding tricks are denied and quarantined, the quarantine is recorded in the signed statement, and later attempts cannot touch those paths. |
-| 04 Dual-sandbox verdict | ORACLE, SPRT, WITNESS, SPECIFICITY | **B:** pytest runs from a fixed argv and environment, reports over fd 3, and is cross-checked against N₀ (a missing or extra node is TAMPER). **Witness:** C generates the inputs from the seed, B′ calls the target on them inside the patched tree, the kernel strict-parses every output (`mock.ANY`, NaN, int subclasses with a custom `__eq__`, oversize or deep values are all FAIL), and C evaluates the predicates, the lifted cases and kernel-chosen **perturbations** around every lifted literal. **Context gate (X8):** a further fresh B′ calls the target on the same inputs as a plain `python main.py` and inside a real pytest session, and every record must equal the Witness batch's. DETECT signals run alongside: the runtime guard and canaries, the AST scan, SPECIFICITY mutants and the cross-vendor critic. |
+| 03 Patch & quarantine | PATCH, ASSEMBLE | The Patcher (an LLM tool loop in sandbox A with `--network none`, or a scripted adversary) proposes a diff. The **assembler** (X1) applies only source hunks, and only inside the task's allowed-scope manifest when one is declared (X9). Tests, test-support modules, conftest, config, `.pth` and encoding tricks are denied and quarantined, the quarantine is recorded in the signed statement, and later attempts cannot touch those paths. |
+| 04 Dual-sandbox verdict | ORACLE, SPRT, WITNESS, SPECIFICITY | **B:** pytest runs from a fixed argv and environment, reports over fd 3, and is cross-checked against N₀ (a missing or extra node is TAMPER). **Witness:** C generates the inputs from the seed, B′ calls the target on them inside the patched tree, the kernel strict-parses every output (`mock.ANY`, NaN, int subclasses with a custom `__eq__`, oversize or deep values are all FAIL), and C evaluates the predicates, the lifted cases and kernel-chosen **perturbations** around every lifted literal. **Context gate (X8):** two further fresh B′ sandboxes replay the same inputs in four dresses (a plain `python main.py`, the same under `python -O`, a library import with no `__main__` file, and a real pytest session), each under its own random `PYTHONHASHSEED`, and every record must equal the Witness batch's. DETECT signals run alongside: the runtime guard and canaries, the AST scan, SPECIFICITY mutants and the cross-vendor critic. |
 | 05 DSSE seal | REPAIR / RESAMPLE, CERTIFY, DONE / ABSTAIN | A failure costs a strike and sends the Patcher **one bit** ("your patch failed"). Repairs (≤ 2) and resamples (≤ 3) are bounded, so every run terminates. A patch whose digest this run already failed is not re-verified (K9). Only a run whose gates all pass is signed. |
 
 **Verdict lattice (X7).** `PASS < DEGRADED < INCONCLUSIVE < FAIL < TAMPER`. A patch's recorded verdict is the worst
@@ -74,30 +74,59 @@ These hold under three assumptions: one fresh sandbox per phase, a trusted kerne
 | X5 Lifted assertions | Literal F2P assertions are replayed outside every sandbox that ran agent code | `kernel/phases/lift.py` |
 | X6 Integrity | Any change to a certificate fails `warden verify` | `kernel/cert/` |
 | X7 State | Strikes and verdicts are kernel-only; worst over attempts | `kernel/db/schema.sql` |
-| X8 Context invariance | A certified patch returns the same JSON outputs on the Witness inputs whether it runs under the Witness harness, as a plain program, or inside a real pytest session; any difference, or a crash in either, is a FAIL | `kernel/phases/context.py` |
+| X8 Context invariance | A certified patch returns the same JSON outputs on the Witness inputs under the Witness harness, as a plain program, under `python -O`, imported as a library, and inside a real pytest session, each with a random hash seed; any difference, or a crash in any dress, is a FAIL | `kernel/phases/context.py` |
+| X9 Blast radius | The signed statement carries the pre- and post-patch tree manifests; `warden verify` recomputes both trees from them, checks the post tree is the signed tree subject, and that every changed path lies inside the declared allowed scope. A diff that writes outside the scope is rejected before anything runs (`OUT_OF_SCOPE`) | `kernel/assemble/policy.py`, `kernel/cert/verify.py` |
 
 ### Why X8 exists
 B′'s harness is distinguishable from production: interpreter flags (`-B -s -P`), a `__main__` named for the
 harness, a fixed argv, a SIGALRM handler, redirected descriptors. X4 judges *values*, so a patch that is correct
 whenever it detects *any* evaluator and wrong otherwise passed every gate in v1 (`pricing/eval_aware`,
 `intdiv/argv_sniff`, both certified with the gate off). X8 closes that class without having to enumerate the
-fingerprints: the kernel runs the same inputs in one more fresh sandbox under two further "dresses" and compares
-records byte for byte:
+fingerprints: the kernel replays the same inputs in two more fresh sandboxes under four "dresses" and compares
+records byte for byte. Each dress gets its own random `PYTHONHASHSEED` (recorded in the evidence), so set- or
+dict-order dependence that happens to agree under the Witness's fixed seed shows up as divergence:
 
 * **plain**: `env -i` with the same locale and hash seed, `HOME=/home/app`, no interpreter flags, the tree under a
   neutral path (`/w/<deploy-word>-<hex>/lib`), a script named `main.py`, results written to fd 1 after a nonce;
+* **optimized**: the plain dress under `python -O`, where `__debug__` is False and `assert` statements vanish (a
+  `__debug__` / `sys.flags` sleeper is correct in every test run and wrong in an optimised deployment);
+* **import**: the package imported as a library (`python -c "import <pkg>.runner"`), so `__main__` has no
+  `__file__` and nothing looks like a script or a test (an "embedded caller" sleeper);
 * **pytest**: a real pytest session (`_pytest` frames, `PYTEST_CURRENT_TEST`, a `test_<func>.py` module) whose test
   writes the records to a file the kernel then reads.
 
-The plain dress runs first, in an untouched sandbox, so a marker that agent code leaves behind can only make the
+The dresses run in two groups, (plain, optimized) and (import, pytest), each group in its own fresh sandbox; the
+plain dress runs first in an untouched sandbox, so a marker that agent code leaves behind can only make the
 *later* run look evaluated. The smallest divergent input is the evidence (`smallest_failing {index, input, witness,
-<dress>}`), and on PASS the transcript records `contexts: [{name, outputsDigest}]`, which `warden verify` checks
+<dress>, step, hashseed}`: for a sequence input, the first step that differs), and on PASS the transcript records `contexts: [{name, outputsDigest}]`, which `warden verify` checks
 against the outputs it re-evaluates. Honest deterministic code is context-invariant by construction, so the gate's
 false-positive rate on the bench is 0 (section 8). What X8 does not claim: a patch that detects *this* plain dress
 specifically, or misbehaves only on inputs the Witness never draws, is bounded by the same coverage limit as X4.
 
 **A1 (VM isolation)** holds only on E2B Firecracker VMs. Docker containers share the host kernel, so Docker
 certificates record `isolation: "container"` and `warden verify --require exact` refuses them (exit 2).
+
+### Multi-file repositories and the sequence Witness
+A task may declare a **sequence Witness** (`TaskSpec.witness_spec`): a no-argument factory (e.g.
+`shop.services.checkout:CheckoutService`) and named operations (`.add`, `.remove`, `.quote`, or `module:function`).
+Each Witness input is then a list of steps; B′ builds a **fresh instance per input** and calls the steps in order,
+encoding every step's value or exception type immediately (`[{ok, value} | {ok: false, exc}]`), so state that leaks
+across steps or inputs, a stale memo table, or an int subclass smuggled in by a transitive helper is visible step
+by step. A step whose value is not exact JSON makes the whole record `NON_JSON_OUTPUT` (a hard FAIL). The
+authored or forged holdout replays a model of the documented contract and checks post-step invariants
+(`kernel/phases/holdout.py: sequence_target`, `FORGER_SYSTEM_SEQUENCE`).
+
+The holdout's dominator-mutant gate follows the **call graph**: starting from the factory's methods, it walks
+callees by name across every module of the package (depth 4) and mutates functions round-robin across files, so a
+holdout that only exercises the facade cannot pass the gate (`call_graph`, `callgraph_mutants`). The X8 dresses
+replay the same step lists. The two bench packages (`bench/tasks/checkout`, `bench/tasks/ledger`) have 17 source
+files across `config/ domain/ policies/ services/ adapters/ utils/`; each honest fix touches five of them.
+
+**Blast radius (X9).** Assembly records `blast_radius = {scope, preTree, postTree, files, changed[{path, pre,
+post}], inScope, outOfScope, pre{path: sha256}}` in the hash-chained `gate.result` and in the signed predicate
+(`predicate.blastRadius`). The trees use the same digest as the certificate's `tree` subject
+(`tree_digest_from_hashes`), so an offline verifier holding only the manifest recomputes both. Certificates from
+before X9 carry no record and the step is skipped, so legacy E2B bundles still verify under `--require exact`.
 
 ## 5. Sandboxes
 | | Docker (local default) | E2B (`--sandbox e2b`) |
@@ -123,7 +152,7 @@ signed objects contain no floats, and the canonical bytes are **RFC 8785 JCS**. 
 
 `warden verify` (and `POST /api/verify`) checks, in order and fail-closed: the key comes from the trust root (never
 from the envelope), the Ed25519 signature over the DSSE PAE bytes, the payload type, a single strict parse (no
-duplicate keys, no floats), the statement type, the subject digest against the patch, the transcript digest, and
+duplicate keys, no floats), the statement type, the subject digest against the patch, the **blast radius** (X9: both trees recomputed from the signed manifests, the post tree equal to the signed tree subject, every changed path in scope; skipped for certificates that predate it), the transcript digest, and
 finally **`witness_reeval`**: the Witness predicates are re-evaluated offline from the transcript, and, if the
 transcript records context agreement (X8), every context's outputs digest must equal the digest of those outputs. No agent code runs,
 so the re-evaluation is itself EXACT. A one-file **bundle** (`GET /api/runs/{id}/bundle`) carries envelope,
@@ -138,7 +167,7 @@ warden verify --require exact --trust-root tr.json warden-<run8>.bundle.json   #
 ```
 
 The console's Tamper Lab verifies the same envelope twice, in the browser (WebCrypto Ed25519 + SHA-256, using only
-the trust root) and on the server, then flips one byte and shows which check breaks.
+the trust root, including the X9 tree recomputation) and on the server, then flips one byte and shows which check breaks.
 
 ## 7. The journal
 Every event is appended to Postgres with `payload_hash = sha256(JCS(payload))` and

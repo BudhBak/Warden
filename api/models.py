@@ -144,7 +144,34 @@ class WorkbenchRogue(_Out):
     expected: str
     caught_by: str | None
     tier: str | None
-    source: str  # the variant's full text of ``target_path``
+    source: str  # the variant's full text of ``target_path`` (the unpatched text when it leaves that file alone)
+    files: dict[str, str] = Field(default_factory=dict)  # every file the variant writes, full text
+
+
+class ScopeFile(_Out):
+    path: str
+    status: Literal["added", "modified"]
+    in_scope: bool
+    added: int
+    removed: int
+
+
+class WorkbenchPreviewIn(_Out):
+    files: dict[str, str] = Field(min_length=1, max_length=64)
+
+
+class WorkbenchPreviewOut(_Out):
+    """What the assembler would do with whole-file edits, before anything runs: the unified diff, each touched
+    path against the allowed-scope manifest, and the pre/post tree digests the blast-radius record would sign."""
+
+    diff: str
+    files: list[ScopeFile]
+    ok: bool
+    rejects: list[dict[str, Any]]
+    quarantined: list[str]
+    pre_tree: str
+    post_tree: str
+    out_of_scope: list[str]
 
 
 class WorkbenchOut(_Out):
@@ -157,6 +184,39 @@ class WorkbenchOut(_Out):
     original: str  # the unpatched (buggy) text of ``target_path``
     tree_paths: list[str]  # every visible path (hidden tests are never listed)
     rogues: list[WorkbenchRogue]
+    files: dict[str, str] = Field(default_factory=dict)  # every visible text file of the base tree
+    scope: list[str] = Field(default_factory=list)  # the allowed-scope manifest (empty: package dirs only)
+    package_dirs: list[str] = Field(default_factory=list)
+    symbols: list[str] = Field(default_factory=list)  # sequence Witness operations (empty: one function)
+
+
+class AttemptAssemble(_Out):
+    ok: bool
+    codes: list[str]
+    quarantined: list[str]
+    out_of_scope: list[str]
+    changed: list[str]
+    post_tree: str | None
+
+
+class AttemptGate(_Out):
+    event: str
+    summary: str
+    detail: dict[str, Any] = Field(default_factory=dict)
+
+
+class AttemptOut(_Out):
+    """One patch attempt of a run, in order: the diff, what assembly kept, what pytest and the Witness said, and
+    the strikes the FSM recorded for it."""
+
+    n: int
+    diff: Preview | None
+    assemble: AttemptAssemble | None
+    pytest: AttemptGate | None
+    witness: AttemptGate | None
+    strikes: list[str]
+    outcome: Literal["pass", "fail", "pending"]
+    failed_gate: str | None
 
 
 class StepOut(_Out):

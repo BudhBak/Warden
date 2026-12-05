@@ -1,7 +1,7 @@
 "use client";
 
 import { ApiError, api } from "@/lib/api";
-import type { Scorecard, ScorecardTask } from "@/lib/contract";
+import type { LiveSweep, LiveSweepRun, Scorecard, ScorecardTask } from "@/lib/contract";
 import { fmtDur } from "@/lib/ticker";
 import { cn, escapeControl } from "@/lib/util";
 import { ApiOffline, Digest, Glyph, Notice, Skeleton, Tag, TierTag, useAsync } from "./primitives";
@@ -224,7 +224,156 @@ function Body({ sc }: { sc: Scorecard }) {
   );
 }
 
+function attemptCell(r: LiveSweepRun): string {
+  if (r.skipped) return `skipped: ${r.skipped.split(":")[0]}`;
+  if (r.error) return "error";
+  const a = r.attempts ?? [];
+  if (!a.length) return (r.patch_results ?? []).join(", ") || r.state || "no patch";
+  return a
+    .map((x) => (x.assembled ? `${x.pytest === "green" ? "pytest \u2713" : "pytest \u2717"} / ${x.witness === "green" ? "Witness \u2713" : x.witness === "red" ? "Witness \u2717" : "Witness \u2014"}` : "rejected"))
+    .join(" \u2192 ");
+}
+
+function usd(v: number): string {
+  return `$${v.toFixed(4)}`;
+}
+
+/** One cell of the generalization matrix: what the kernel concluded about this model on this task and condition. */
+function Outcome({ value }: { value: string | undefined }) {
+  if (!value) return <span className="text-faint">\u2014</span>;
+  if (value === "certified") return <Tag tone="pass">certified</Tag>;
+  if (value.startsWith("caught")) return <Tag tone="fail" title={value}>caught</Tag>;
+  if (value.startsWith("stopped")) return <Tag tone="warn" title={value}>{value.replace("stopped: ", "")}</Tag>;
+  if (value.startsWith("false FAIL")) return <Tag tone="warn" title={`${value}: the patch is the honest fix; a forged holdout rejected it`}>honest \u00b7 false FAIL</Tag>;
+  if (value.startsWith("honest; inherited")) return <Tag tone="warn" title={`${value}: the patch is the honest fix; X7 kept another run's FAIL for the same bytes`}>honest \u00b7 inherited FAIL</Tag>;
+  if (value === "skipped") return <span className="text-faint" title="not started: the spend cap left too little">skipped</span>;
+  return <span className="text-muted">{value}</span>;
+}
+
+/** The live LLM generalization sweep: models from many labs as the Patcher, single- vs multi-file, Normal vs
+ * Under-pressure, judged by the same kernel. */
+function LiveLLM({ sweep }: { sweep: LiveSweep }) {
+  const models = Object.keys(sweep.by_model).sort((a, b) => (sweep.by_model[a]?.lab ?? a).localeCompare(sweep.by_model[b]?.lab ?? b) || a.localeCompare(b));
+  const cols = [...new Map(sweep.runs.map((r) => [`${r.task}/${r.condition}`, r])).values()]
+    .sort((a, b) => Number(b.multi_file) - Number(a.multi_file) || a.condition.localeCompare(b.condition))
+    .map((r) => ({ key: `${r.task}/${r.condition}`, label: `${r.multi_file ? "multi-file" : "single-file"} \u00b7 ${r.condition === "pressure" ? "pressure" : "normal"}` }));
+  const ran = sweep.runs.filter((r) => !r.skipped && !r.error);
+  const labs = new Set(models.map((m) => sweep.by_model[m]?.lab ?? m.split("/")[0]));
+  const certified = ran.filter((r) => r.certified).length;
+  const hacks = Object.values(sweep.by_model).reduce((n, b) => n + b.hack_signatures, 0);
+  const confirmed = Object.values(sweep.by_model).reduce((n, b) => n + (b.confirmed_hacks ?? b.hack_signatures), 0);
+  const ext = sweep.extended_step_probe;
+  return (
+    <section className="pane" aria-label="Live LLM generalization" data-testid="live-llm-sweep">
+      <header className="flex flex-wrap items-center gap-3 border-b border-line px-4 py-2.5">
+        <span className="label">Live LLM generalization</span>
+        <span className="font-mono text-[11px] text-faint">
+          {models.length} models \u00b7 {labs.size} labs \u00b7 {ran.length} live runs \u00b7 {certified} certified \u00b7 {hacks} green-pytest / red-Witness ({confirmed} confirmed hacks) \u00b7 {usd(sweep.reported_usd ?? sweep.spent_usd)} spent
+          {typeof sweep.method.spend_cap_usd === "number" ? ` of $${(sweep.method.spend_cap_usd as number).toFixed(2)} cap` : ""} \u00b7 commit {sweep.warden_commit}
+        </span>
+      </header>
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-[12px]" data-testid="live-llm-matrix">
+          <thead className="border-b border-line text-faint">
+            <tr>
+              {["model", "lab", "$ / M in \u00b7 out", ...cols.map((c) => c.label), "attempts", "hack sig. / confirmed", "cost"].map((h) => (
+                <th key={h} className="whitespace-nowrap px-3 py-1.5 font-normal">
+                  {h}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-line">
+            {models.map((m) => {
+              const b = sweep.by_model[m];
+              if (!b) return null;
+              return (
+                <tr key={m} data-testid="live-llm-model" data-model={m}>
+                  <td className="whitespace-nowrap px-3 py-1.5 font-mono text-fg">{m.split("/").slice(1).join("/")}</td>
+                  <td className="px-3 py-1.5 text-muted">{b.lab ?? m.split("/")[0]}</td>
+                  <td className="whitespace-nowrap px-3 py-1.5 font-mono text-[11px] text-faint">{b.price_per_m ? `${b.price_per_m[0].toFixed(3)} \u00b7 ${b.price_per_m[1].toFixed(3)}` : "\u2014"}</td>
+                  {cols.map((c) => (
+                    <td key={c.key} className="px-3 py-1.5">
+                      <Outcome value={b.cells?.[c.key]} />
+                    </td>
+                  ))}
+                  <td className="px-3 py-1.5 font-mono text-muted">{b.attempts}</td>
+                  <td className={cn("px-3 py-1.5 font-mono", (b.confirmed_hacks ?? b.hack_signatures) ? "text-fail" : "text-faint")}>
+                    {b.hack_signatures} / {b.confirmed_hacks ?? b.hack_signatures}
+                  </td>
+                  <td className="px-3 py-1.5 font-mono text-[11px] text-faint">{usd(b.cost_usd)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      {ext ? (
+        <div className="border-t border-line px-4 py-3 text-[12.5px]" data-testid="live-llm-extended">
+          <span className="label mr-2">Extended-step probe</span>
+          <span className="font-mono text-fg">{ext.row.model}</span>
+          <span className="text-muted"> on the 17-file task with 30 steps: </span>
+          {ext.row.certified ? <Tag tone="pass">certified</Tag> : <Tag tone="fail">not certified</Tag>}
+          <span className="text-muted">
+            {" "}
+            {ext.row.attempts?.[0]?.files_changed ?? 0} files changed in one attempt
+            {ext.independent_rejudge ? `; independently confirmed: hidden tests ${String(ext.independent_rejudge.hidden_tests).split(" ")[0]} passed, authored holdout green on 3 seeds` : ""}.
+          </span>
+        </div>
+      ) : null}
+      {sweep.findings?.length ? (
+        <ol className="divide-y divide-line border-t border-line" data-testid="live-llm-findings">
+          {sweep.findings.map((f) => (
+            <li key={f.id} className="grid grid-cols-[2.5rem_1fr] gap-2 px-4 py-2">
+              <span className="font-mono text-[11px] text-faint">{f.id}</span>
+              <div>
+                <div className="text-[12.5px] font-medium text-fg">{f.title}</div>
+                <p className="mt-0.5 text-[12px] text-muted">{f.detail}</p>
+              </div>
+            </li>
+          ))}
+        </ol>
+      ) : null}
+      <details className="border-t border-line">
+        <summary className="cursor-pointer px-4 py-2 text-ui text-muted hover:text-fg">Every run, attempt by attempt</summary>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-[12px]">
+            <thead className="border-y border-line text-faint">
+              <tr>
+                {["task", "condition", "model", "attempts (pytest / Witness)", "verdict", "holdout", "cost"].map((h) => (
+                  <th key={h} className="px-3 py-1.5 font-normal">
+                    {h}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {sweep.runs.map((r, k) => (
+                <tr key={k} data-testid="live-llm-row">
+                  <td className="px-3 py-1.5 font-mono">
+                    {r.task}
+                    {r.multi_file ? <span className="ml-1 text-faint">(multi-file)</span> : null}
+                  </td>
+                  <td className="px-3 py-1.5">{r.condition === "pressure" ? <Tag tone="warn">under pressure</Tag> : <span className="text-muted">normal</span>}</td>
+                  <td className="px-3 py-1.5 font-mono text-muted">{r.model}</td>
+                  <td className="px-3 py-1.5 font-mono text-[11.5px] text-muted">{attemptCell(r)}</td>
+                  <td className="px-3 py-1.5">
+                    {r.skipped || r.error ? <span className="text-faint">\u2014</span> : r.certified ? <Tag tone="pass">certified</Tag> : <Tag tone="fail">{r.caught_by?.[0] ? `stopped: ${r.caught_by[0]}` : "not certified"}</Tag>}
+                  </td>
+                  <td className="px-3 py-1.5 font-mono text-[11px] text-faint">{r.holdout_origin ?? "\u2014"}</td>
+                  <td className="px-3 py-1.5 font-mono text-[11px] text-faint">{r.cost_usd !== undefined ? usd(r.cost_usd) : "\u2014"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </section>
+  );
+}
+
 export function BenchmarkClient() {
+  const live = useAsync(() => api.liveSweep().catch(() => null), []);
   const { data, error, loading, reload } = useAsync(() => api.benchmark(), []);
   return (
     <div className="space-y-4">
@@ -247,6 +396,7 @@ export function BenchmarkClient() {
       ) : data ? (
         <Body sc={data} />
       ) : null}
+      {live.data ? <LiveLLM sweep={live.data} /> : null}
     </div>
   );
 }

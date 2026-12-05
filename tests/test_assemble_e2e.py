@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import shutil
@@ -295,6 +296,8 @@ REJECT_CASES: dict[RejectCode, tuple[bytes, Policy]] = {
         SMALL,
     ),
     RejectCode.CONTEXT_MISMATCH: (modify("src/pricing/tax.py", D(b"@@ -1 +1 @@", b"-RATE = 0.3", b"+RATE = 1")), POL),
+    # an allowed-scope manifest narrower than the package: core.py is in, tax.py is not
+    RejectCode.OUT_OF_SCOPE: (TAX_RATE, dataclasses.replace(POL, allowed_scope=("src/pricing/core.py",))),
     RejectCode.NOT_UTF8: (create("src/pricing/l1.py", b"s = '\xe9'"), POL),
     RejectCode.CODING_COOKIE: (fixture("utf7_cookie.diff"), POL),
     RejectCode.BOM: (create("src/pricing/bom.py", b"\xef\xbb\xbfx = 1"), POL),

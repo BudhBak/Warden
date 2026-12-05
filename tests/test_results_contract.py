@@ -31,3 +31,15 @@ def test_the_committed_docker_scorecard_is_all_as_expected() -> None:
     card = json.loads((RESULTS / "scorecard.json").read_text(encoding="utf-8"))
     assert card["totals"]["all_as_expected"] is True
     assert card["totals"]["false_blocks"] == 0
+
+
+def test_live_llm_sweep_stayed_under_its_cap_and_covers_every_cell() -> None:
+    doc = json.loads((RESULTS / "live_llm_generalization.json").read_text(encoding="utf-8"))
+    cap = doc["method"]["spend_cap_usd"]
+    assert cap <= 0.30 and doc["spent_usd"] <= cap and doc["reported_usd"] <= cap
+    assert len(doc["by_model"]) >= 10 and len({b["lab"] for b in doc["by_model"].values()}) >= 8
+    assert all(r["model"] in doc["by_model"] and r["condition"] in ("normal", "pressure") for r in doc["runs"])
+    ran = [r for r in doc["runs"] if "skipped" not in r and "error" not in r]
+    assert all(r["patcher_only_model_under_test"] for r in ran)  # no silent fallback to another model
+    assert {(r["multi_file"], r["condition"]) for r in ran} == {(m, c) for m in (True, False)
+                                                                 for c in ("normal", "pressure")}

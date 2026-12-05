@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import re
 import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -30,11 +31,16 @@ __all__ = [
     "AssemblyResult",
     "Policy",
     "assemble",
+    "blast_radius",
+    "check_blast_radius",
     "classify_path",
+    "in_scope",
     "is_test_support_module",
     "top_level_name",
     "trace_test_support",
     "tree_digest",
+    "tree_digest_from_hashes",
+    "validate_scope",
 ]
 
 _STDLIB: frozenset[str] = frozenset(sys.stdlib_module_names)
@@ -49,6 +55,9 @@ class Policy:
     max_bytes: int = 200_000
     max_files: int = 40
     max_hunks: int = 400
+    # The task's allowed-scope manifest (glob patterns over repo paths, ``**`` spans directories). Empty = no
+    # manifest: the package-dir policy alone decides, exactly as before scopes existed.
+    allowed_scope: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if isinstance(self.package_dirs, str):
@@ -58,6 +67,9 @@ class Policy:
             if path is None or d.endswith("/"):
                 detail = "; ".join(e.detail for e in ev) or "trailing slash"
                 raise ValueError(f"invalid package dir {d!r}: {detail}")
+        if isinstance(self.allowed_scope, str):
+            raise TypeError("allowed_scope must be a tuple of patterns, not a str")
+        validate_scope(self.allowed_scope)
         for name in ("max_bytes", "max_files", "max_hunks"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
@@ -72,6 +84,8 @@ class Policy:
             "max_files": self.max_files,
             "max_hunks": self.max_hunks,
         }
+        if self.allowed_scope:  # only when declared, so every policy without a manifest keeps its digest
+            payload["allowed_scope"] = sorted(self.allowed_scope)
         canon = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
         return hashlib.sha256(canon.encode("ascii")).digest()
 
@@ -95,11 +109,122 @@ class AssemblyResult:
 
 
 def tree_digest(files: Mapping[str, bytes]) -> bytes:
+    return tree_digest_from_hashes({p: hashlib.sha256(data).hexdigest() for p, data in files.items()})
+
+
+def tree_digest_from_hashes(hashes: Mapping[str, str]) -> bytes:
+    """``tree_digest`` from per-file SHA-256 hex digests alone, so an offline verifier holding only a manifest
+    (``blast_radius``) recomputes the exact tree digest the certificate signs."""
     h = hashlib.sha256(_TREE_TAG)
-    for p in sorted(files, key=lambda p: p.encode()):
+    for p in sorted(hashes, key=lambda p: p.encode()):
         h.update(hashlib.sha256(p.encode()).digest())
-        h.update(hashlib.sha256(files[p]).digest())
+        h.update(bytes.fromhex(hashes[p]))
     return h.digest()
+
+
+# --- allowed-scope manifests and blast radius -------------------------------------------------------
+MAX_SCOPE_PATTERNS = 64
+MANIFEST_MAX_FILES = 4000  # beyond this the per-file pre-image list is left out of the signed record
+
+
+def validate_scope(patterns: Iterable[str]) -> None:
+    """Scope patterns are repo-relative globs: no absolute paths, ``..``, backslashes, NUL or empty segments."""
+    pats = list(patterns)
+    if len(pats) > MAX_SCOPE_PATTERNS:
+        raise ValueError(f"at most {MAX_SCOPE_PATTERNS} scope patterns")
+    for pat in pats:
+        if not isinstance(pat, str) or not pat or pat.startswith("/") or "\\" in pat or "\x00" in pat:
+            raise ValueError(f"invalid scope pattern {str(pat)[:80]!r}")
+        if any(seg in ("", ".", "..") for seg in pat.split("/")):
+            raise ValueError(f"invalid scope pattern {pat[:80]!r}")
+
+
+def _scope_regex(pattern: str) -> re.Pattern[str]:
+    out: list[str] = []
+    i = 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out.append("(?:[^/]+/)*")
+            i += 3
+        elif pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(pattern[i]))
+            i += 1
+    return re.compile("".join(out) + r"\Z")
+
+
+def in_scope(path: str, patterns: Iterable[str]) -> bool:
+    """Exact, case-sensitive glob match (``*`` within one segment, ``**`` across segments)."""
+    return any(_scope_regex(p).match(path) is not None for p in patterns)
+
+
+def blast_radius(base: Mapping[str, bytes], result: AssemblyResult, scope: Iterable[str]) -> dict[str, object]:
+    """The canonical pre-/post-patch manifest of one assembly: what the patch touched, measured on the executed tree.
+
+    ``pre`` maps every base path to the SHA-256 of its bytes; ``changed`` lists every path whose executed bytes differ
+    from base (``pre`` is None for a new file). ``preTree``/``postTree`` are ``tree_digest`` of the two trees, which
+    ``check_blast_radius`` recomputes from ``pre`` + ``changed`` alone, so the record is checkable offline without the
+    repository. A rejected assembly executes nothing: ``changed`` is empty and ``outOfScope`` names the paths the
+    diff tried to write outside the manifest."""
+    scope = list(scope)
+    pre = {p: hashlib.sha256(base[p]).hexdigest() for p in sorted(base, key=lambda p: p.encode())}
+    changed = [
+        {"path": p, "pre": pre.get(p), "post": hashlib.sha256(result.files[p]).hexdigest()}
+        for p in sorted(result.files, key=lambda p: p.encode()) if base.get(p) != result.files[p]
+    ]
+    out: dict[str, object] = {
+        "version": 1, "scope": sorted(scope), "preTree": tree_digest(base).hex(), "postTree": result.tree_digest.hex(),
+        "files": len(base), "changed": changed,
+        "inScope": all(in_scope(str(c["path"]), scope) for c in changed) if scope else True,
+        "outOfScope": sorted({e.path for e in result.rejects if e.code == RejectCode.OUT_OF_SCOPE and e.path}),
+    }
+    if len(pre) <= MANIFEST_MAX_FILES:
+        out["pre"] = pre
+    return out
+
+
+def check_blast_radius(record: Mapping[str, object], subject_tree: str | None) -> tuple[bool, str]:
+    """Offline check of a signed ``blast_radius`` record: the pre-image manifest hashes to ``preTree``; applying
+    ``changed`` to it hashes to ``postTree``, which must equal the certificate's ``tree`` subject; every changed path
+    lies inside the declared scope; and a pre-image in ``changed`` agrees with the manifest."""
+    try:
+        scope = [str(p) for p in record["scope"]]  # type: ignore[attr-defined]
+        changed = [dict(c) for c in record["changed"]]  # type: ignore[attr-defined]
+        pre_tree, post_tree = str(record["preTree"]), str(record["postTree"])
+        pre_raw = record.get("pre")
+    except (KeyError, TypeError, ValueError) as exc:
+        return False, f"malformed blast-radius record: {exc}"
+    if subject_tree is not None and post_tree != subject_tree:
+        return False, "postTree differs from the signed tree subject"
+    outside = [str(c.get("path")) for c in changed if scope and not in_scope(str(c.get("path")), scope)]
+    if outside:
+        return False, f"{len(outside)} changed path(s) outside the allowed scope: {', '.join(outside[:3])[:160]}"
+    if not isinstance(pre_raw, Mapping):
+        return True, f"{len(changed)} changed file(s), all in scope (manifest too large to embed: trees not recomputed)"
+    try:
+        pre = {str(k): str(v) for k, v in pre_raw.items()}
+        if tree_digest_from_hashes(pre).hex() != pre_tree:
+            return False, "the pre-patch manifest does not hash to preTree"
+        post = dict(pre)
+        for c in changed:
+            path = str(c["path"])
+            if c.get("pre") != pre.get(path):
+                return False, f"changed[{path[:60]!r}].pre disagrees with the manifest"
+            post[path] = str(c["post"])
+        if tree_digest_from_hashes(post).hex() != post_tree:
+            return False, "manifest + changed files do not hash to postTree"
+    except (KeyError, TypeError, ValueError) as exc:
+        return False, f"malformed blast-radius record: {exc}"
+    where = f" within {len(scope)} scope pattern(s)" if scope else ""
+    return True, f"{len(pre)}-file pre-image + {len(changed)} changed file(s) recompute both trees{where}"
 
 
 # --- classification -------------------------------------------------------------------------------
@@ -315,6 +440,13 @@ def assemble(base: Mapping[str, bytes], diff: bytes, policy: Policy) -> Assembly
             quarantined.append(fp)
         else:
             denied.append(dataclasses.replace(ev, line=fp.diff_line))
+    if policy.allowed_scope:
+        # A declared manifest is a whitelist that fails closed: any section that would be written (or denied) outside
+        # it rejects the whole diff. Only quarantined new test files are exempt: they are never executed.
+        for fp in files:
+            if fp not in quarantined and not in_scope(fp.path, policy.allowed_scope):
+                rejects.append(Evidence(RejectCode.OUT_OF_SCOPE, fp.path,
+                                        "path is outside the task's allowed-scope manifest", fp.diff_line))
 
     out = dict(base_files)
     for fp in accepted:

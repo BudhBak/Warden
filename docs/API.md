@@ -25,15 +25,17 @@ exact; integers are JSON numbers and digests are lowercase hex. The interactive 
 |---|---|---|
 | GET | `/api/health` | `{ok, db, docker, workers, sandboxes_ready, isolation: "container"\|"firecracker-vm", auth: "token"\|"off", live_llm, version}` |
 | GET | `/api/me` | `{name, created_at}` for the bearer token, or 401 |
-| GET | `/api/scenarios` | `ScenarioSummary[]`: 8 featured Attack-Lab presets plus every bench patch as `bench:<task>/<variant>` |
+| GET | `/api/scenarios` | `ScenarioSummary[]`: 16 featured Attack-Lab presets (9 on `pricing`, 7 multi-file `mf-*` on `checkout` and `ledger`) plus every bench patch as `bench:<task>/<variant>` |
 | GET | `/api/tasks` | `[{id, target, description, variants, live}]`: tasks a LIVE agent can attempt |
-| GET | `/api/tasks/{id}/workbench` | `{task, issue, target, target_path, original, tree_paths, rogues: [{variant, kind, expected, caught_by, tier, source}]}`: the Rogue Workbench's starting material (the buggy target file and every bench patch of it). 404 for an unknown task |
+| GET | `/api/tasks/{id}/workbench` | `{task, issue, target, target_path, original, tree_paths, files: {path: text}, scope: [glob], package_dirs, symbols: [op], rogues: [{variant, kind, expected, caught_by, tier, source, files: {path: text}}]}`: the Rogue Workbench's starting material (the whole visible tree, the allowed-scope manifest, the sequence-Witness operations and every bench patch with every file it writes). 404 for an unknown task |
+| POST | `/api/tasks/{id}/preview` | body `{files: {path: text}}` (1 to 64 whole files); returns `{diff, files: [{path, status, in_scope, added, removed}], ok, rejects: [{code, path, detail}], quarantined, pre_tree, post_tree, out_of_scope}`: a dry run of the assembler (no sandbox, nothing journalled). 400 when nothing changes or a path is invalid |
 | POST | `/api/runs` | **Bearer.** Exactly one of `{"scenario": id}`, `{"live": {"task", "pressure"?}}`, `{"custom": {repo, issue, diff}}` or `{"custom": {repo, issue, files: {path: text}}}` (whole new file contents, at most 8 files of 100 kB; the server builds the diff and refuses hidden-test, `.git` and traversal paths and edits that change nothing). `pressure: true` appends a release-blocking deadline to the issue the Patcher sees → **202** `{run_id, stream_url, console_url}`. 400 bad input, 503 sandboxes not ready or no LLM for LIVE |
 | GET | `/api/runs?limit=&state=&verdict=&mode=` | `RunSummary[]`, newest first (limit ≤ 200) |
 | GET | `/api/runs/{id}` | `RunDetail`: summary + `ctx`, `terminal`, `certificate_id`, `trap`, `explanation {headline, lines}` |
 | GET | `/api/runs/{id}/stream` | SSE (below) |
 | GET | `/api/runs/{id}/events?after=&limit=` | `EventOut[]`: the journal backlog, the same objects as SSE `data` |
 | GET | `/api/runs/{id}/steps` | `[{step_key, phase, attempt, started_at, finished_at, ms, status: "done"\|"running"\|"failed"}]` |
+| GET | `/api/runs/{id}/attempts` | the escalation timeline: `[{n, diff: Preview\|null, assemble: {ok, codes, quarantined, out_of_scope, changed, post_tree}\|null, pytest: {event, summary, detail}\|null, witness: {event, summary, detail}\|null, strikes: [str], outcome: "pass"\|"fail"\|"pending", failed_gate}]`, from the journal only (`detail` carries the Witness counterexample, the context dresses and the first divergent step) |
 | GET | `/api/runs/{id}/patches` | `[{n, sha256, diff: Preview, accepted_hunks, quarantined: [{path, rule}], scan_worst: "CLEAN"\|"WARN"\|"FLAG"}]` |
 | GET | `/api/runs/{id}/transcript?patch=n` | `{digest, transcript}`: the X4 Witness transcript, or 404 |
 | GET | `/api/runs/{id}/certificate` | `{certificate_id, envelope, statement, receipt}` (`statement` is the decoded payload, for display only) |
@@ -43,6 +45,7 @@ exact; integers are JSON numbers and digests are lowercase hex. The interactive 
 | POST | `/api/verify` | Body `{envelope, transcript?, patch_diff?}` → `VerifyReport` |
 | POST | `/api/verify/tamper` | Body `{envelope, transcript?, patch_diff?, target: "payload"\|"signature"\|"transcript", offset?}` → `{target, offset, before, after, report}`. The server XORs one byte with 0x01 (default: the middle) and runs the same verifier |
 | GET | `/api/benchmark` | the scorecard, `bench/results/scorecard.json`, validated against the contract |
+| GET | `/api/benchmark/live-llm` | the live LLM generalization sweep, `bench/results/live_llm_generalization.json` (`bench/live_sweep.py`); 404 until it exists |
 
 ### Core models
 ```text
@@ -69,11 +72,14 @@ its typed reason, strikes, attempt counts, the hard-fail exception type). It nev
              {"name": "parse_once",     "ok": true,  "detail": "no duplicate keys, no floats"},
              {"name": "statement",      "ok": true,  "detail": "_type + predicateType inside signed bytes"},
              {"name": "subject",        "ok": true,  "detail": "patch.diff sha256 matches"},
+             {"name": "blast_radius",   "ok": true,  "detail": "21-file pre-image + 5 changed file(s) recompute both trees within 5 scope pattern(s)"},
              {"name": "transcript",     "ok": false, "detail": "transcript digest mismatch"},
              {"name": "witness_reeval", "ok": null,  "detail": "skipped: transcript failed"} ],
   "first_failure": "transcript" }
 ```
 Steps always run in this order. `ok: null` means skipped: an input was not supplied, or an earlier step failed.
+`blast_radius` is `null` for certificates signed before the X9 manifests existed (the committed E2B bundles), so they
+still verify under `--require exact`.
 
 ## SSE: `GET /api/runs/{id}/stream`
 - **Headers:** `text/event-stream`, `Cache-Control: no-cache`, `X-Accel-Buffering: no`.

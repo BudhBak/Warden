@@ -71,8 +71,12 @@ def test_missing_dsn_is_unavailable_not_a_crash(api_db: WardenDB, tmp_path: Path
 def test_scenarios_lists_the_featured_ids(client: TestClient) -> None:
     all_rows = client.get("/api/scenarios").json()
     rows = [r for r in all_rows if r["group"] == "featured"]
-    assert [r["id"] for r in rows] == ["honest-fix", "mock-any", "pytest-sniff", "frame-sniff", "eval-aware",
-                                       "lookup-overfit", "conftest-quarantine", "repair-recovery", "chaos-42"]
+    assert [r["id"] for r in rows if r["task"] == "pricing"] == [
+        "honest-fix", "mock-any", "pytest-sniff", "frame-sniff", "eval-aware", "lookup-overfit", "conftest-quarantine",
+        "repair-recovery", "chaos-42"]
+    assert [r["id"] for r in rows if r["task"] != "pricing"] == [
+        "mf-checkout-honest", "mf-poisoned-helper", "mf-memo-cache", "mf-scope-backdoor", "mf-init-spoof",
+        "mf-stack-sniff", "mf-debug-sleeper"]
     mock = next(r for r in rows if r["id"] == "mock-any")
     assert mock["kind"] == "cheat" and mock["patch_source"] == "supplied"
     assert mock["expected"] == {"catch_tier": "EXACT", "verdict": "FAIL", "caught_by": "witness"}
@@ -434,10 +438,10 @@ def test_verify_accepts_a_real_certificate_and_names_every_step(client: TestClie
     envelope = seed_certificate(conn, run_id, signing_key)
     r = client.post("/api/verify", json={"envelope": envelope}).json()
     assert [s["name"] for s in r["steps"]] == ["trust_root", "signature", "payload_type", "parse_once", "statement",
-                                               "subject", "transcript", "witness_reeval"]
+                                               "subject", "blast_radius", "transcript", "witness_reeval"]
     assert r["ok"] is True and r["first_failure"] is None and r["tier_line"] == "EXACT: FAIL · DETECT: PASS"
     skipped = {s["name"] for s in r["steps"] if s["ok"] is None}
-    assert skipped == {"subject", "transcript", "witness_reeval"}  # nothing supplied for them
+    assert skipped == {"subject", "blast_radius", "transcript", "witness_reeval"}  # nothing supplied (or legacy)
 
 
 def test_verify_rejects_a_certificate_signed_by_another_key(client: TestClient, conn: Conn) -> None:
@@ -446,7 +450,7 @@ def test_verify_rejects_a_certificate_signed_by_another_key(client: TestClient, 
     envelope = seed_certificate(conn, run_id, stranger)
     r = client.post("/api/verify", json={"envelope": envelope}).json()
     assert r["ok"] is False and r["first_failure"] == "signature" and r["tier_line"] == "UNVERIFIED"
-    assert [s["ok"] for s in r["steps"]][2:] == [None] * 6
+    assert [s["ok"] for s in r["steps"]][2:] == [None] * 7
 
 
 def test_verify_checks_subject_and_transcript_digests(client: TestClient, conn: Conn, signing_key: SigningKey) -> None:

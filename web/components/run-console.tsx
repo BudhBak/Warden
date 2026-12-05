@@ -8,6 +8,7 @@ import { STATE_PROSE } from "@/lib/stages";
 import { buildTicker, fmtDur } from "@/lib/ticker";
 import { cn, escapeControl, num, plural } from "@/lib/util";
 import { CodePane } from "./code-pane";
+import { EscalationTimeline } from "./escalation-timeline";
 import { ChainTable, ForensicDeck } from "./evidence";
 import { PipelineBar } from "./pipeline";
 import { ApiOffline, CopyButton, Glyph, LiveDot, ModeBadge, Notice, Skeleton, useAsync, useNow, type Sev } from "./primitives";
@@ -157,6 +158,8 @@ export function RunConsole({ runId }: { runId: string }) {
           </div>
         </div>
       </div>
+
+      <EscalationTimeline runId={runId} tick={s.maxSeq} terminal={terminal} />
 
       <ForensicDeck
         runId={runId}

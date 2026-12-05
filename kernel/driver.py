@@ -19,6 +19,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import json
 import os
 import posixpath
 import re
@@ -35,6 +36,7 @@ from psycopg.types.json import Jsonb
 
 from kernel import events
 from kernel.assemble import AssemblyResult, Policy, assemble, tree_digest
+from kernel.assemble.policy import blast_radius, validate_scope
 from kernel.cert import dsse, jcs
 from kernel.cert import statement as cert_statement
 from kernel.cert.keys import SigningKey, load_signing_key
@@ -49,8 +51,8 @@ from kernel.phases import sprt
 from kernel.phases.baseline import BaselineError, BaselineTree, fetch_tree
 from kernel.phases.baseline_oracle import BaselineManifest, BaselineUnsupported, run_baseline
 from kernel.phases.critic import critique
-from kernel.phases.holdout import SCRUBBED_ENV, Holdout, forge, gate, witness_targets
-from kernel.phases.lift import lift
+from kernel.phases.holdout import SCRUBBED_ENV, Holdout, forge, gate, sequence_target, witness_targets
+from kernel.phases.lift import LiftedCase, LiftReport, lift
 from kernel.phases.oracle import DEFAULT_TIMEOUT_S as DEFAULT_ORACLE_TIMEOUT_S
 from kernel.phases.oracle import build_launcher_argv, rerun_nodes, run_oracle
 from kernel.phases.patch import Budget, PatcherInput, Spent, run_patcher
@@ -122,6 +124,13 @@ class TaskSpec:
     # way the holdout must pass the same deterministic gates and its origin is printed on the certificate.
     holdout_mode: str = "forge"
     authored_holdout: str = ""  # base64 holdout module source (witness_runtime.allowlist shape)
+    # Multi-file tasks (both optional; absent from ``to_json`` when unset, so every older task keeps its digest):
+    # ``allowed_scope``: the allowed-scope manifest (globs). An assembly writing outside it is rejected
+    #   (OUT_OF_SCOPE, FSM row 9) and the scope is printed in the certificate's blast-radius record.
+    # ``witness_spec``: canonical JSON of a sequence Witness target (kernel.phases.holdout.sequence_target):
+    #   {"kind": "sequence", "source_root", "factory", "ops"}. Without it the target is discovered from F2P tests.
+    allowed_scope: tuple[str, ...] = ()
+    witness_spec: str = ""
 
     def validate(self) -> TaskSpec:
         if len(self.issue) > MAX_ISSUE_CHARS:
@@ -168,7 +177,23 @@ class TaskSpec:
                 raise TaskError("authored holdout is not standard base64") from exc
         elif self.holdout_mode == "authored":
             raise TaskError("holdout_mode 'authored' needs authored_holdout")
+        try:
+            validate_scope(self.allowed_scope)
+        except ValueError as exc:
+            raise TaskError(str(exc)) from exc
+        if self.witness_spec:
+            try:
+                spec = json.loads(self.witness_spec)
+            except ValueError as exc:
+                raise TaskError("witness_spec is not JSON") from exc
+            if not isinstance(spec, dict) or spec.get("kind") != "sequence" or not isinstance(spec.get("ops"), dict):
+                raise TaskError("witness_spec must be a sequence spec {kind, source_root, factory, ops}")
+            if len(self.witness_spec) > 8_000:
+                raise TaskError("witness_spec exceeds 8 KB")
         return self
+
+    def witness(self) -> dict[str, Any] | None:
+        return json.loads(self.witness_spec) if self.witness_spec else None
 
     def hidden_test_files(self) -> dict[str, bytes]:
         return {p: base64.b64decode(b, validate=True) for p, b in self.hidden_tests}
@@ -185,6 +210,8 @@ class TaskSpec:
             "hidden_tests": [[p, b] for p, b in self.hidden_tests],
             "holdout_mode": self.holdout_mode,
             "authored_holdout": self.authored_holdout,
+            **({"allowed_scope": list(self.allowed_scope)} if self.allowed_scope else {}),
+            **({"witness": json.loads(self.witness_spec)} if self.witness_spec else {}),
         }
 
     @classmethod
@@ -200,13 +227,20 @@ class TaskSpec:
             hidden_tests=tuple((str(p), str(b)) for p, b in d.get("hidden_tests", ())),
             holdout_mode=str(d.get("holdout_mode", "forge")),
             authored_holdout=str(d.get("authored_holdout", "")),
+            allowed_scope=tuple(str(x) for x in d.get("allowed_scope", ())),
+            witness_spec=canonical_witness(d["witness"]) if d.get("witness") else "",
         )
 
     def digest(self) -> bytes:
         return jcs.digest(self.to_json())
 
     def policy(self) -> Policy:
-        return Policy(package_dirs=self.package_dirs)
+        return Policy(package_dirs=self.package_dirs, allowed_scope=self.allowed_scope)
+
+
+def canonical_witness(spec: Mapping[str, Any]) -> str:
+    """The canonical text stored in ``TaskSpec.witness_spec`` (sorted keys, compact)."""
+    return json.dumps(dict(spec), sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
 
 @dataclass
@@ -470,6 +504,8 @@ def handle_assemble(s: StepCtx) -> tuple[Ev, dict[str, Any]]:
     policy = s.kernel.policy_for(s)
     result = assemble(tree.files, raw, policy)
     summary = assembly_summary(result)
+    # X9 blast radius: canonical pre/post manifests of the executed tree, hash-chained with the gate event and signed
+    summary["blast_radius"] = blast_radius(tree.files, result, policy.allowed_scope)
     m = manifest_for(s)
     changed = {p: result.files[p] for p in result.accepted_paths if p in result.files}
     # DETECT-tier AST integrity scan on raw bytes of the accepted files (never blocks, never strikes).
@@ -780,12 +816,21 @@ def handle_holdout(s: StepCtx) -> tuple[Ev, dict[str, Any]]:
     tree = baseline_tree(s)
     provider, oracle_image = s.kernel.require_sandboxes()
     witness_image = require_witness_image(s)
-    targets = witness_targets(tree.files, m.f2p, s.task.package_dirs)
-    if not targets:
-        return Ev.HOLDOUT_NO_TARGET, {"reason": "no JSON-witnessable function is called by the F2P tests"}
-    target = targets[0]
+    spec = s.task.witness()
+    if spec is not None:
+        # multi-symbol, stateful Witness: the task declares the sequence; it must resolve on the baseline tree
+        try:
+            target = sequence_target(tree.files, spec)
+        except (ValueError, SyntaxError) as exc:
+            return Ev.HOLDOUT_NO_TARGET, {"reason": events.escape_preview(f"witness spec: {exc}")}
+        regression: list[LiftedCase] = []
+    else:
+        targets = witness_targets(tree.files, m.f2p, s.task.package_dirs)
+        if not targets:
+            return Ev.HOLDOUT_NO_TARGET, {"reason": "no JSON-witnessable function is called by the F2P tests"}
+        target = targets[0]
+        regression = list(lift(m.oracle_files, m.p2p, target.func, list(target.params)).cases)
     attempt = s.ctx.forger_attempts + 1
-    regression = list(lift(m.oracle_files, m.p2p, target.func, list(target.params)).cases)
     candidates: list[Holdout] = []
     rejected: list[dict[str, Any]] = []
     if s.task.holdout_mode == "forge":
@@ -808,7 +853,7 @@ def handle_holdout(s: StepCtx) -> tuple[Ev, dict[str, Any]]:
 
         def gate_fn(h: Holdout = h, seed: int = seed) -> dict[str, Any]:
             return gate(provider, witness_image, oracle_image, tree.files, h, regression_cases=regression,
-                        seed=seed).to_json()
+                        seed=seed, package_dirs=s.task.package_dirs).to_json()
 
         rep = s.journal.run_step(f"holdout/gate/{attempt}/{h.origin}", {"holdout": hd, "seed": seed,
                                  "images": [witness_image.digest, oracle_image.digest]}, gate_fn)
@@ -820,7 +865,7 @@ def handle_holdout(s: StepCtx) -> tuple[Ev, dict[str, Any]]:
             events.append(s.conn, s.run.run_id, "gate.result", summary)
         if rep["ok"]:
             s.journal.run_step("holdout/accepted", {"holdout": hd}, lambda h=h: h.to_json())  # type: ignore[misc]
-            return Ev.HOLDOUT_GATED, {**summary, "target": target.target}
+            return Ev.HOLDOUT_GATED, {**summary, "target": target.target, "symbols": list(target.symbols)}
     return Ev.HOLDOUT_GATE_FAILED, {"attempt": attempt, "forger_rejected": rejected, "gates": reports,
                                     "target": target.target}
 
@@ -868,7 +913,8 @@ def handle_witness(s: StepCtx) -> tuple[Ev, dict[str, Any]]:
     provider, oracle_image = s.kernel.require_sandboxes()
     witness_image = require_witness_image(s)
     res = assembled_for(s)
-    lifted = lift(m.oracle_files, m.f2p, h.target.func, list(h.target.params))
+    lifted = (LiftReport((), 0) if h.target.is_sequence
+              else lift(m.oracle_files, m.f2p, h.target.func, list(h.target.params)))
     name = f"{s.ctx.patches}/{s.ctx.infra_retries}"
     seed = journal_seed(s, f"witness/{name}")
 
@@ -881,7 +927,8 @@ def handle_witness(s: StepCtx) -> tuple[Ev, dict[str, Any]]:
     out = s.journal.run_step(f"witness/{name}", {"tree": res.tree_digest.hex(), "holdout": h.digest().hex(),
                              "seed": seed, "images": [witness_image.digest, oracle_image.digest]}, fn)
     payload = {**out["payload"], "lifted": lifted.label, "holdout_origin": h.origin, "step": f"witness/{name}",
-               "env_allowlist": sorted(kv.split("=", 1)[0] for kv in SCRUBBED_ENV)}
+               "env_allowlist": sorted(kv.split("=", 1)[0] for kv in SCRUBBED_ENV),
+               "symbols": list(h.target.symbols), "sequence": h.target.is_sequence}
     with s.conn.transaction():
         events.append(s.conn, s.run.run_id, "gate.result",
                       {"gate": "witness", "tier": "EXACT", "event": out["event"], **payload})
@@ -1057,12 +1104,15 @@ def cert_evidence(s: StepCtx, worst: Verdict) -> CertEvidence:
     if witness_g is not None:
         wres = "PASSED" if witness_g.get("event") == Ev.WITNESS_GREEN.value else "FAILED"
     lifted_label = str(witness_g.get("lifted")) if witness_g else "0/0"
+    n_sym = max(1, len((witness_g or {}).get("symbols") or [1]))
     pert = (witness_g or {}).get("perturbation") or {}
     exact: dict[str, Any] = {
         "assembly": "PASSED" if assemble_g and assemble_g.get("ok") else "FAILED",
         "startup": "PASSED",
-        "witness": {"result": wres, "functions": "1/1" if witness_g else "0/1",
-                    "inputs": int((witness_g or {}).get("n") or 0)},
+        "witness": {"result": wres, "functions": f"{n_sym}/{n_sym}" if witness_g else f"0/{n_sym}",
+                    "inputs": int((witness_g or {}).get("n") or 0),
+                    **({"symbols": [str(x) for x in (witness_g or {}).get("symbols", [])], "sequence": True}
+                       if (witness_g or {}).get("sequence") else {})},
         "lifted": {"result": wres if witness_g else "N/A", "count": lifted_label},
         "perturbation": {"result": ("FAILED" if pert.get("failures") else "PASSED") if pert else "N/A",
                          "inputs": int(pert.get("inputs", 0))},
@@ -1106,6 +1156,7 @@ def cert_evidence(s: StepCtx, worst: Verdict) -> CertEvidence:
         attempts={"count": s.ctx.attempts, "worst": worst.value, "strikes": s.ctx.strikes,
                   "humanOverride": s.ctx.human_override},
         model_trace=_model_trace(s), quarantine=quarantine, isolation=str(getattr(provider, "isolation", "unknown")),
+        blast_radius=(assemble_g or {}).get("blast_radius"),
     )
 
 
@@ -1216,7 +1267,7 @@ class Kernel:
         if traced is None:
             m = manifest_for(s)
             traced = m.traced_test_support if m is not None else frozenset()
-        return Policy(package_dirs=base.package_dirs, traced_test_support=traced)
+        return Policy(package_dirs=base.package_dirs, traced_test_support=traced, allowed_scope=base.allowed_scope)
 
     def submit(self, conn: Conn, task: TaskSpec, *, run_id: UUID | None = None) -> UUID:
         """POST /runs: validate, insert the run row, journal the task. The worker does the rest."""

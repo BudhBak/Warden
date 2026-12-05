@@ -153,18 +153,18 @@ def run_witness(
         extra.setdefault("failures", 1)
         return finish(Ev.WITNESS_RED, reason=reason, contact=True, **extra)
 
-    pool = ThreadPoolExecutor(max_workers=5, thread_name_prefix="witness-prefetch")
+    pool = ThreadPoolExecutor(max_workers=7, thread_name_prefix="witness-prefetch")
     warm = [_Prefetch(pool, provider, Phase.WITNESS, witness_image), _Prefetch(pool, provider, Phase.SUT, sut_image),
             _Prefetch(pool, provider, Phase.WITNESS, witness_image)]
-    # X8: one more fresh B′ for the context dresses (kernel/phases/context), created alongside the others
-    warm_dress = _Prefetch(pool, provider, Phase.SUT, sut_image) if contexts else None
+    # X8: two more fresh B′ sandboxes for the context dresses (kernel/phases/context.GROUPS), created alongside
+    warm_dress = [_Prefetch(pool, provider, Phase.SUT, sut_image) for _ in ctxmod.GROUPS] if contexts else []
     try:
         return _run_batch(assembled_files, holdout, lifted, seed=seed, n=n, per_call_timeout_ms=per_call_timeout_ms,
                           perturbation=perturbation, warm_c=warm[0], warm_b=warm[1], warm_c2=warm[2],
                           warm_dress=warm_dress, pool=pool, transcript=transcript, finish=finish, infra=infra,
                           red=red, lap=lap, counts=counts)
     finally:
-        for w in [*warm, *([warm_dress] if warm_dress is not None else [])]:
+        for w in [*warm, *warm_dress]:
             w.discard()
         pool.shutdown(wait=True)
 
@@ -172,7 +172,7 @@ def run_witness(
 def _run_batch(
     assembled_files: Mapping[str, bytes], holdout: Holdout, lifted: list[LiftedCase], *, seed: int, n: int,
     per_call_timeout_ms: int, perturbation: bool, warm_c: _Prefetch, warm_b: _Prefetch, warm_c2: _Prefetch,
-    warm_dress: _Prefetch | None, pool: ThreadPoolExecutor,
+    warm_dress: list[_Prefetch], pool: ThreadPoolExecutor,
     transcript: dict[str, Any], finish: Callable[..., WitnessOutcome],
     infra: Callable[[str], WitnessOutcome], red: Callable[..., WitnessOutcome], lap: Callable[[str, float], float],
     counts: dict[str, int],
@@ -218,16 +218,16 @@ def _run_batch(
         mark = lap("gen", mark)
 
         # X8: the same inputs in every other execution context, concurrently with B′ (kernel/phases/context)
-        def dresses(warm: _Prefetch) -> list[ctxmod.DressRun]:
+        def dresses(warm: _Prefetch, group: tuple[ctxmod.DressName, ...]) -> list[ctxmod.DressRun]:
             try:
                 sb = warm.take()
             except SandboxError as exc:
-                return [ctxmod.DressRun("plain", infra=f"context sandbox creation failed: {type(exc).__name__}")]
+                return [ctxmod.DressRun(group[0], infra=f"context sandbox creation failed: {type(exc).__name__}")]
             target = holdout.target
-            return ctxmod.run_dresses(sb, assembled_files, target.module, target.func, target.source_root,
-                                      inputs_raw, len(batch), per_call_timeout_ms=per_call_timeout_ms)
+            return ctxmod.run_dresses(sb, assembled_files, target.harness_spec(), target.source_root, inputs_raw,
+                                      len(batch), per_call_timeout_ms=per_call_timeout_ms, dresses=group)
 
-        dress_runs = pool.submit(dresses, warm_dress) if warm_dress is not None else None
+        dress_runs = [pool.submit(dresses, w, g) for w, g in zip(warm_dress, ctxmod.GROUPS, strict=False)]
 
         # 2-3. B′: create and fill. Failures up to here are pre-contact.
         nonce = secrets.token_hex(8)
@@ -291,8 +291,10 @@ def _run_batch(
     transcript["results"] = result["results"]
     transcript["lifted"] = result["lifted"]
     ctx: ctxmod.Verdict | None = None
-    if dress_runs is not None:
-        ctx = ctxmod.compare(records, batch, dress_runs.result())
+    if dress_runs:
+        order = {name: k for k, name in enumerate(ctxmod.DRESSES)}
+        runs = sorted((r for f in dress_runs for r in f.result()), key=lambda r: order[r.name])
+        ctx = ctxmod.compare(records, batch, runs)
         if ctx.infra is not None:
             return infra(ctx.infra)
     if pert_info:

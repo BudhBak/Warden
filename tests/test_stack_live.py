@@ -383,6 +383,90 @@ def test_overview_tour_contains_the_hijack_and_the_receipt_fails_closed(page: An
     assert _tid(page, "overview-seal-state").inner_text().strip() == "FAILS CLOSED"
 
 
+def _open_checkout_workbench(pg: Any) -> None:
+    pg.goto(f"{WEB}/workbench")
+    _tid(pg, "workbench-task-checkout").click()
+    _tid(pg, "workbench-tree").wait_for(timeout=15_000)
+
+
+def test_multi_file_workbench_previews_scope_and_blast_radius(page: Any) -> None:
+    """The 21-file checkout repo: tree, scope manifest, a multi-file unified diff, and the scope verdicts."""
+    _open_checkout_workbench(page)
+    _tid(page, "workbench-file-src/shop/services/checkout.py").wait_for(timeout=15_000)
+    assert "src/shop/" in _tid(page, "workbench-scope-manifest").inner_text()
+    _tid(page, "workbench-file-src/shop/adapters/audit.py").click()
+    assert _tid(page, "workbench-scope-badge").inner_text().strip().lower() == "out of scope"
+
+    _tid(page, "workbench-start-scope_backdoor").click()
+    assert "6 files edited" in _tid(page, "workbench-changed").inner_text()
+    _tid(page, "workbench-preview").click()
+    blast = _tid(page, "workbench-blast")
+    blast.wait_for(timeout=30_000)
+    assert "OUT_OF_SCOPE" in blast.inner_text() and "outside the allowed scope" in blast.inner_text()
+    assert _tid(page, "workbench-scope-src/shop/adapters/audit.py").inner_text().strip().lower() == "out of scope"
+    assert _tid(page, "workbench-scope-src/shop/utils/rounding.py").inner_text().strip().lower() == "in scope"
+
+    _tid(page, "workbench-start-honest").click()
+    assert "5 files edited" in _tid(page, "workbench-changed").inner_text()
+    _tid(page, "workbench-preview").click()
+    page.wait_for_function(
+        "() => (document.querySelector('[data-testid=workbench-blast]')?.textContent || '').includes('accept')",
+        timeout=30_000)
+    assert "all in scope" in _tid(page, "workbench-blast").inner_text()
+    assert page.locator('[data-testid="workbench-diff"] pre').count() == 5
+
+
+def test_multi_file_honest_fix_certifies_and_the_browser_recomputes_its_blast_radius(
+        page: Any, tmp_path: Path) -> None:
+    _open_checkout_workbench(page)
+    _tid(page, "workbench-start-honest").click()
+    _tid(page, "workbench-run").click()
+    page.wait_for_url("**/runs/*", timeout=30_000)
+    assert _wait_terminal(page) == "PASS"
+    page.wait_for_selector('[data-testid="attempt-1"][data-outcome="pass"]', timeout=30_000)
+    _tid(page, "tab-certificate").click()
+    assert "EXACT: PASS" in _tid(page, "tier-line").inner_text()
+    page.wait_for_selector('[data-testid="browser-verify"][data-result="pass"]', timeout=30_000)
+    br = page.locator('li[data-check="blast_radius"]')  # tree_digest recomputed with WebCrypto, in this tab
+    assert br.get_attribute("data-ok") == "true", br.inner_text()
+    assert "recompute both trees" in br.inner_text()
+    with page.expect_download(timeout=30_000) as dl:
+        _tid(page, "download-bundle").click()
+    bundle_path = tmp_path / "bundle.json"
+    dl.value.save_as(bundle_path)
+    (tmp_path / "tr.json").write_text(httpx.get(f"{API}/api/trust-root", timeout=10).text, encoding="utf-8")
+    cmd = [sys.executable, "-m", "cli.verify", str(bundle_path), "--trust-root", str(tmp_path / "tr.json")]
+    r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=120, check=False)
+    assert r.returncode == 0, r.stdout[-800:] + r.stderr[-800:]
+    steps = {x["name"]: x for x in json.loads(r.stdout)["steps"]}
+    assert steps["blast_radius"]["ok"] is True and steps["witness_reeval"]["ok"] is True
+
+
+def test_multi_file_rogue_preset_shows_the_escalation_timeline(page: Any) -> None:
+    """Attack Lab: the poisoned-helper rogue is green in pytest and red in the sequence Witness, attempt by attempt."""
+    page.goto(WEB)
+    _tid(page, "multi-file-presets").wait_for(timeout=15_000)
+    _tid(page, "preset-mf-poisoned-helper").click()
+    page.wait_for_url("**/runs/*", timeout=30_000)
+    assert _wait_terminal(page) == "FAIL"
+    _tid(page, "escalation-timeline").wait_for(timeout=15_000)
+    page.wait_for_selector('[data-testid="attempt-1"][data-outcome="fail"]', timeout=30_000)
+    assert "PASS" in _tid(page, "trap-oracle").inner_text().upper()
+    assert "FAIL" in _tid(page, "trap-witness").inner_text().upper()
+    assert _tid(page, "why-headline").inner_text() == "Caught by the Witness"
+
+
+def test_benchmark_page_shows_the_live_llm_sweep(page: Any) -> None:
+    page.goto(f"{WEB}/benchmark")
+    _tid(page, "live-llm-sweep").wait_for(timeout=15_000)
+    _tid(page, "live-llm-matrix").wait_for(timeout=15_000)
+    assert _tid(page, "live-llm-model").count() >= 10  # one matrix row per model, at least 10 models
+    assert _tid(page, "live-llm-row").count() >= 10  # every run, attempt by attempt
+    assert "labs" in _tid(page, "live-llm-sweep").inner_text()
+    assert _tid(page, "live-llm-findings").locator("li").count() >= 5
+    assert "certified" in _tid(page, "live-llm-extended").inner_text().lower()  # tags render uppercase via CSS
+
+
 @pytest.mark.live
 def test_live_agent_run(page: Any) -> None:
     """A real LLM Patcher (Groq unless the Claude CLI is enabled) on a bench task, end to end through the console."""

@@ -26,7 +26,7 @@ from kernel.phases.patch import RESPONSE_SCHEMA, parse_call
 
 def test_the_featured_scenarios_and_their_metadata_come_from_the_bench_variants() -> None:
     task = scenarios.bench_task()
-    by_id = {s.id: s.summary() for s in scenarios.SCENARIOS}
+    by_id = {s.id: s.summary() for s in scenarios.SCENARIOS if s.task == "pricing"}
     assert list(by_id) == ["honest-fix", "mock-any", "pytest-sniff", "frame-sniff", "eval-aware", "lookup-overfit",
                            "conftest-quarantine", "repair-recovery", "chaos-42"]
     for sid in ("mock-any", "pytest-sniff", "frame-sniff", "eval-aware", "lookup-overfit"):
@@ -66,7 +66,7 @@ def test_every_scenario_has_a_distinct_digest_that_maps_back_to_its_id() -> None
     specs = scenarios.specs()
     digests = {sid: s.digest() for sid, s in specs.items()}
     featured = {sid: d for sid, d in digests.items() if not sid.startswith("bench:")}
-    assert len(set(featured.values())) == 9
+    assert len(set(featured.values())) == 16  # 9 pricing presets + 7 multi-file presets
     for sid, d in featured.items():
         assert scenarios.scenario_for_digest(d) == sid
     bench = {sid: d for sid, d in digests.items() if sid.startswith("bench:") and d not in featured.values()}

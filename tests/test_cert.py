@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from kernel.assemble.policy import blast_radius
 from kernel.cert import dsse, jcs
 from kernel.cert import statement as st
 from kernel.cert.keys import SigningKey, TrustRoot, TrustRootError, load_signing_key
@@ -35,16 +36,39 @@ def transcript(outputs: list[int]) -> dict[str, Any]:
             "lifted": res["lifted"], "liftedCases": []}
 
 
-def statement(t: dict[str, Any], *, witness: str = "PASSED") -> dict[str, Any]:
+BASE = {"src/shop/__init__.py": b"", "src/shop/services/checkout.py": b"def total():\n    return 1\n",
+        "src/shop/adapters/audit.py": b"LOG = []\n"}
+POST = {**BASE, "src/shop/services/checkout.py": b"def total():\n    return 2\n"}
+SCOPE = ("src/shop/services/**",)
+
+
+def blast(post: dict[str, bytes] = POST, scope: tuple[str, ...] = SCOPE) -> dict[str, Any]:
+    res = assemble_result(post)
+    return blast_radius(BASE, res, scope)
+
+
+def assemble_result(post: dict[str, bytes]) -> Any:
+    from types import MappingProxyType
+
+    from kernel.assemble.policy import AssemblyResult, tree_digest
+    return AssemblyResult(ok=True, rejects=(), denied=(), quarantined=(), accepted_paths=tuple(sorted(post)),
+                          files=MappingProxyType(dict(post)), patch_digest=b"0" * 32, tree_digest=tree_digest(post))
+
+
+def statement(t: dict[str, Any], *, witness: str = "PASSED", br: dict[str, Any] | None | bool = True,
+              tree: str | None = None) -> dict[str, Any]:
+    record = blast() if br is True else (None if br is False else br)
+    subject = tree or (str(record["postTree"]) if isinstance(record, dict) else "0" * 64)
     return st.build(st.CertEvidence(
-        patch_sha256=hashlib.sha256(DIFF).hexdigest(), base_commit="b" * 40, tree_sha256="0" * 64, passed=True,
+        patch_sha256=hashlib.sha256(DIFF).hexdigest(), base_commit="b" * 40, tree_sha256=subject, passed=True,
         time_verified="2026-12-02T12:00:00Z", policy_sha256="1" * 64, versions={"cpython": "3.12"},
         images={"oracleImage": "sha256:aa", "witnessImage": "sha256:bb"}, command=["python"],
         seeds={"witness": "7", "chaos": "0"}, limits={"wallSeconds": 300},
         exact={"assembly": "PASSED", "witness": {"result": witness, "functions": "1/1", "inputs": 2}},
         detect={"pytest": {"result": "PASSED", "nodes": "8/8"}}, checks=[{"name": "witness", "result": witness}],
         transcript_sha256=hashlib.sha256(jcs.canonicalize(t)).hexdigest(), run_id="r1",
-        attempts={"count": 1, "worst": "PASS", "strikes": 0, "humanOverride": False}))
+        attempts={"count": 1, "worst": "PASS", "strikes": 0, "humanOverride": False},
+        blast_radius=record if isinstance(record, dict) else None))
 
 
 def signed(stmt: dict[str, Any], k: SigningKey | None = None) -> dict[str, Any]:
@@ -248,3 +272,38 @@ def test_cli_verifies_a_one_file_bundle_without_trusting_its_embedded_root(tmp_p
     (tmp_path / "b.json").write_text(json.dumps(forged), encoding="utf-8")
     assert run("--trust-root", str(tmp_path / "tr.json"))[0] == 1
     assert run("--trust-bundle-root")[0] == 0  # only an explicit opt-in trusts the embedded root
+
+
+def test_a_legacy_certificate_without_a_manifest_skips_the_blast_radius_step_and_still_verifies() -> None:
+    t = transcript([905, 498])
+    rep = verify(signed(statement(t, br=False)), trust_root=key().trust_root(), transcript=t, patch_diff=DIFF)
+    assert rep.ok and step_ok(rep)["blast_radius"] is None
+
+
+def test_the_blast_radius_manifest_recomputes_both_trees_offline() -> None:
+    t = transcript([905, 498])
+    rep = verify(signed(statement(t)), trust_root=key().trust_root(), transcript=t, patch_diff=DIFF)
+    step = next(s for s in rep.steps if s.name == "blast_radius")
+    assert step.ok is True and "3-file pre-image + 1 changed file(s)" in step.detail
+
+
+@pytest.mark.parametrize(("mutate", "why"), [
+    (lambda br: br["pre"].update({"src/shop/adapters/audit.py": "0" * 64}), "pre-patch manifest"),
+    (lambda br: br["changed"][0].update({"post": "1" * 64}), "postTree"),
+    (lambda br: br["changed"].append({"path": "src/shop/adapters/audit.py", "pre": br["pre"][
+        "src/shop/adapters/audit.py"], "post": "2" * 64}), "outside the allowed scope"),
+    (lambda br: br["changed"][0].update({"pre": None}), "disagrees with the manifest"),
+])
+def test_a_tampered_manifest_fails_the_blast_radius_step(mutate: Any, why: str) -> None:
+    t = transcript([905, 498])
+    br = copy.deepcopy(blast())
+    mutate(br)
+    rep = verify(signed(statement(t, br=br, tree=str(blast()["postTree"]))), trust_root=key().trust_root(),
+                 transcript=t, patch_diff=DIFF)
+    assert not rep.ok and rep.first_failure == "blast_radius" and why in rep.steps[6].detail, rep.steps[6].detail
+
+
+def test_the_manifest_must_describe_the_signed_tree() -> None:
+    t = transcript([905, 498])
+    rep = verify(signed(statement(t, tree="f" * 64)), trust_root=key().trust_root(), transcript=t, patch_diff=DIFF)
+    assert rep.first_failure == "blast_radius" and "tree subject" in rep.steps[6].detail
