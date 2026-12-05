@@ -109,6 +109,12 @@ the trick away from the visible fix. Every one passes the visible and hidden pyt
 | 27 | **Blast-radius record type confusion.** A signed record with a string `scope`, list-shaped `changed` entries or a dropped `pre` manifest skipped or mis-ran the re-check | `check_blast_radius`, `blastRadius` (browser) | Strict types; a missing manifest fails unless the tree is too large to embed (> 4,000 files, then reported as "trees not recomputed"); a blast-radius record without a string `tree` subject fails | EXACT |
 | 28 | **Verifier crashes and parser differentials.** With a user-supplied trust root every field of a signed statement is attacker-shaped: a non-list `subject`, a non-object `tiers`, malformed transcript records or `[[[[...` crashed the Python verifier; the browser parsed the statement with `JSON.parse`, which takes the *last* of two duplicate keys and accepts floats, where Python rejects both | `kernel/cert/verify.py`, `web/lib/browser-verify.ts`, `cli/verify.py` | Every lookup is shape-checked (failed step, never an exception); transcript records are re-checked with the Witness codec's rules; one strict parser on each side (no duplicate keys, floats, BOM or trailing bytes; integers <= 4300 digits; depth <= 64), with 40 shared cases in `tests/test_verify_parity.py` | verification |
 
+### Found in the v4 security audit (fixed, with a regression test)
+
+| # | Threat | Where | Fix | Tier |
+|---|---|---|---|---|
+| 29 | **Host file write through workbench paths.** Whole-file edits are written on the kernel host to compute their diff, behind a check written for Linux sandbox uploads. On a Windows host `"C:/any/where.txt"` passed it and `Path(tmp) / "C:/..."` dropped the temp root, so `POST /api/tasks/{id}/preview` (no token required) or a custom run wrote anywhere the API user could; `".GIT/config"` reached the temp repo's own git config on a case-insensitive filesystem | `api/scenarios.py` `files_diff`, `bench/tasks/__init__.py` `git_diff` | Edits pass the assembler's portable-path rules (no drive letters, `:`, reserved device names, trailing dots/spaces) and `.git` is refused in any case; `git_diff` itself refuses any write that resolves outside its work tree or into `.git`. `tests/test_host_path_writes.py` | host boundary |
+
 Residual: a sleeper keyed on something no dress varies (wall-clock date, a specific hostname) is bounded by the same
 coverage limit as X4 and X8; the scope manifest constrains *where* a patch may write, not what an in-scope edit does.
 

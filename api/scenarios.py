@@ -17,6 +17,7 @@ from typing import Literal
 
 from api.models import Expected, ScenarioSummary, ScopeFile, Tier, Verdict, WorkbenchPreviewOut
 from bench.tasks import BenchTask, git_diff, list_tasks, load_task
+from kernel.assemble.diffparse import validate_path
 from kernel.assemble.policy import Policy, assemble, blast_radius, in_scope
 from kernel.driver import TaskSpec
 from kernel.sandboxes.base import validate_tree_path
@@ -216,7 +217,13 @@ def files_diff(task: BenchTask, files: Mapping[str, str]) -> bytes:
     edits: dict[str, bytes] = {}
     for path, text in files.items():
         validate_tree_path(path)
-        if "hidden" in path or path.startswith(".git/") or path == ".git":
+        # The diff is computed by writing these paths on the kernel host, which may be Windows: the assembler's
+        # portable-path rules reject drive letters ("C:/x" would replace the temp root in a pathlib join), ':'
+        # (alternate data streams), reserved device names and trailing dots/spaces; '.git' is refused in any case
+        # because the host filesystem may be case-insensitive.
+        if validate_path(path.encode("utf-8", "surrogatepass"))[1]:
+            raise ValueError(f"{path[:80]!r} is not a portable repository path")
+        if "hidden" in path or any(seg.casefold() == ".git" for seg in path.split("/")):
             raise ValueError(f"{path[:80]!r} is not a path a patch may write")
         try:
             data = text.encode("utf-8")

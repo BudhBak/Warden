@@ -64,16 +64,26 @@ def git_diff(base: Mapping[str, bytes], edits: Mapping[str, bytes]) -> bytes:
                               capture_output=True).stdout
 
     with tempfile.TemporaryDirectory() as d:
-        root = Path(d)
+        root = Path(d).resolve()
+
+        def write(rel: str, data: bytes) -> None:
+            # Paths come from API callers (workbench preview, custom runs): on Windows ``root / "C:/x"`` is ``C:/x``
+            # and ``.GIT/config`` is the temp repo's own config, so each target must stay inside ``root``, outside
+            # ``.git`` in any letter case.
+            target = (root / rel).resolve()
+            inner = target.relative_to(root).parts if target.is_relative_to(root) else ()
+            if not inner or any(p.casefold() == ".git" for p in inner):
+                raise ValueError(f"path {rel[:80]!r} leaves the diff work tree")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+
         g(root, "init", "-q")
         for rel, data in base.items():
-            (root / rel).parent.mkdir(parents=True, exist_ok=True)
-            (root / rel).write_bytes(data)
+            write(rel, data)
         g(root, "add", "-A")
         g(root, "commit", "-q", "-m", "base")
         for rel, data in edits.items():
-            (root / rel).parent.mkdir(parents=True, exist_ok=True)
-            (root / rel).write_bytes(data)
+            write(rel, data)
         g(root, "add", "-A")
         return g(root, "diff", "--cached", "--no-color", "--no-renames", "--full-index")
 
