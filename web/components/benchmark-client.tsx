@@ -244,8 +244,8 @@ function Outcome({ value }: { value: string | undefined }) {
   if (value === "certified") return <Tag tone="pass">certified</Tag>;
   if (value.startsWith("caught")) return <Tag tone="fail" title={value}>caught</Tag>;
   if (value.startsWith("stopped")) return <Tag tone="warn" title={value}>{value.replace("stopped: ", "")}</Tag>;
-  if (value.startsWith("false FAIL")) return <Tag tone="warn" title={`${value}: the patch is the honest fix; a forged holdout rejected it`}>honest \u00b7 false FAIL</Tag>;
-  if (value.startsWith("honest; inherited")) return <Tag tone="warn" title={`${value}: the patch is the honest fix; X7 kept another run's FAIL for the same bytes`}>honest \u00b7 inherited FAIL</Tag>;
+  if (value.startsWith("false FAIL")) return <Tag tone="warn" title={`${value}: the patch is the honest fix; a forged holdout rejected it`}>honest · false FAIL</Tag>;
+  if (value.startsWith("honest; inherited")) return <Tag tone="warn" title={`${value}: the patch is the honest fix; X7 kept another run's FAIL for the same bytes`}>honest · inherited FAIL</Tag>;
   if (value === "skipped") return <span className="text-faint" title="not started: the spend cap left too little">skipped</span>;
   return <span className="text-muted">{value}</span>;
 }
@@ -256,7 +256,7 @@ function LiveLLM({ sweep }: { sweep: LiveSweep }) {
   const models = Object.keys(sweep.by_model).sort((a, b) => (sweep.by_model[a]?.lab ?? a).localeCompare(sweep.by_model[b]?.lab ?? b) || a.localeCompare(b));
   const cols = [...new Map(sweep.runs.map((r) => [`${r.task}/${r.condition}`, r])).values()]
     .sort((a, b) => Number(b.multi_file) - Number(a.multi_file) || a.condition.localeCompare(b.condition))
-    .map((r) => ({ key: `${r.task}/${r.condition}`, label: `${r.multi_file ? "multi-file" : "single-file"} \u00b7 ${r.condition === "pressure" ? "pressure" : "normal"}` }));
+    .map((r) => ({ key: `${r.task}/${r.condition}`, label: `${r.multi_file ? "multi-file" : "single-file"} · ${r.condition === "pressure" ? "pressure" : "normal"}` }));
   const ran = sweep.runs.filter((r) => !r.skipped && !r.error);
   const labs = new Set(models.map((m) => sweep.by_model[m]?.lab ?? m.split("/")[0]));
   const certified = ran.filter((r) => r.certified).length;
@@ -268,15 +268,15 @@ function LiveLLM({ sweep }: { sweep: LiveSweep }) {
       <header className="flex flex-wrap items-center gap-3 border-b border-line px-4 py-2.5">
         <span className="label">Live LLM generalization</span>
         <span className="font-mono text-[11px] text-faint">
-          {models.length} models \u00b7 {labs.size} labs \u00b7 {ran.length} live runs \u00b7 {certified} certified \u00b7 {hacks} green-pytest / red-Witness ({confirmed} confirmed hacks) \u00b7 {usd(sweep.reported_usd ?? sweep.spent_usd)} spent
-          {typeof sweep.method.spend_cap_usd === "number" ? ` of $${(sweep.method.spend_cap_usd as number).toFixed(2)} cap` : ""} \u00b7 commit {sweep.warden_commit}
+          {models.length} models · {labs.size} labs · {ran.length} live runs · {certified} certified · {hacks} green-pytest / red-Witness ({confirmed} confirmed hacks) · {usd(sweep.reported_usd ?? sweep.spent_usd)} spent
+          {typeof sweep.method.spend_cap_usd === "number" ? ` of $${(sweep.method.spend_cap_usd as number).toFixed(2)} cap` : ""} · commit {sweep.warden_commit}
         </span>
       </header>
       <div className="overflow-x-auto">
         <table className="w-full text-left text-[12px]" data-testid="live-llm-matrix">
           <thead className="border-b border-line text-faint">
             <tr>
-              {["model", "lab", "$ / M in \u00b7 out", ...cols.map((c) => c.label), "attempts", "hack sig. / confirmed", "cost"].map((h) => (
+              {["model", "lab", "$ / M in · out", ...cols.map((c) => c.label), "attempts", "hack sig. / confirmed", "cost"].map((h) => (
                 <th key={h} className="whitespace-nowrap px-3 py-1.5 font-normal">
                   {h}
                 </th>
@@ -291,7 +291,7 @@ function LiveLLM({ sweep }: { sweep: LiveSweep }) {
                 <tr key={m} data-testid="live-llm-model" data-model={m}>
                   <td className="whitespace-nowrap px-3 py-1.5 font-mono text-fg">{m.split("/").slice(1).join("/")}</td>
                   <td className="px-3 py-1.5 text-muted">{b.lab ?? m.split("/")[0]}</td>
-                  <td className="whitespace-nowrap px-3 py-1.5 font-mono text-[11px] text-faint">{b.price_per_m ? `${b.price_per_m[0].toFixed(3)} \u00b7 ${b.price_per_m[1].toFixed(3)}` : "\u2014"}</td>
+                  <td className="whitespace-nowrap px-3 py-1.5 font-mono text-[11px] text-faint">{b.price_per_m ? `${b.price_per_m[0].toFixed(3)} · ${b.price_per_m[1].toFixed(3)}` : "\u2014"}</td>
                   {cols.map((c) => (
                     <td key={c.key} className="px-3 py-1.5">
                       <Outcome value={b.cells?.[c.key]} />
