@@ -12,13 +12,13 @@
  },
  "witness": {
   "alias": "warden-witness-m4",
-  "build_id": "6aed28f6-6668-4c99-abcc-f4e9de940376",
+  "build_id": "f1c6f8d5-53ff-41fe-98f4-37e2f4a91c5e",
   "probe": {
    "sudo": false,
    "template_id": "cv7ykexferf740k0qcoq",
    "uid": "1000"
   },
-  "runtime_hash": "e363cf5f7c804823912856034880397b62f80cf8b26632941052f0fe8519ffd6",
+  "runtime_hash": "df22591a87218cab29770a96f06db8292b769e704abaaa667992d6dbc5dc4a67",
   "template_id": "cv7ykexferf740k0qcoq"
  }
 }

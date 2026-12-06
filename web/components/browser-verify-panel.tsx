@@ -143,7 +143,7 @@ export function BrowserVerifyPanel({
           </p>
           <p className="mt-1 text-ui text-muted">
             Ed25519 over the DSSE PAE bytes, computed here, independent of the server&apos;s verdict.
-            {trustRoot ? " Trust root: the one you supplied." : ` Trust root fetched from ${API_BASE}; supply your own to avoid trusting it.`}
+            {trustRoot ? " Trust root: the one you supplied." : ` Trust root fetched from ${API_BASE || "this server"}; supply your own to avoid trusting it.`}
           </p>
           {root ? <Digest value={root.keyid} n={16} label="keyid" className="mt-2" /> : null}
         </div>

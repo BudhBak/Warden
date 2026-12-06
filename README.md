@@ -10,6 +10,37 @@ sniff `PYTEST_CURRENT_TEST`, walk the stack, or slip in a `conftest.py`. WARDEN 
 (the **DETECT** tier). Its proof (the **EXACT** tier) comes from the **Witness**: a separate sandbox that never holds
 agent bytes, checks properties on inputs fixed *before the patch existed*, and accepts plain JSON values only.
 
+**Live demo:** [LIVE_DEMO_URL] · **Video:** [YOUTUBE_DEMO_URL] · **Code:** [GITHUB_REPO_URL] ·
+**Project story:** [`docs/DEVPOST_STORY.md`](docs/DEVPOST_STORY.md)
+
+## Try it live in 60 seconds (no account, no API key)
+Open the live demo. The API runs on a free instance that sleeps when idle: if a banner says *Waking the backend*,
+give it about a minute. Every run after that executes for real in fresh E2B Firecracker microVMs.
+
+1. **Attack Lab → mock.ANY always-equal.** Sandbox B (pytest) goes **PASSED, 10/10**; Sandbox C (the Witness) goes
+   **FAIL** with `NON_JSON_OUTPUT` on the smallest counterexample. Nothing is signed.
+2. **-O sleeper** and **Out-of-scope backdoor.** The context gate shows the same input giving different answers under
+   `python` and `python -O`; the backdoor is rejected as `OUT_OF_SCOPE` before a single test runs.
+3. **Tamper Lab** on a certified run (try **Honest fix**). Your browser verifies the Ed25519 DSSE receipt with
+   WebCrypto; *Flip 1 byte* breaks it. Copy the `warden verify --require exact` command from the run page and run it
+   offline: it re-evaluates the Witness from the signed transcript with our server switched off.
+
+The presets are starting points. In the **Workbench**, load any known patch, edit any line or write your own, and it
+goes through the same live pipeline.
+
+| | **WARDEN** | **In-process pytest** | **LLM-as-a-judge** | **Browser-simulated sandbox** |
+|---|---|---|---|---|
+| Where enforcement lives | a kernel outside the agent; verdicts from a separate VM | inside the agent's process | in a model's reading of text the agent wrote | in the user's tab |
+| Isolation boundary | Firecracker microVM per phase, plain-JSON return channel | none | none | JS/WASM sandbox, not the real runtime |
+| Guarantee | held-out properties on inputs drawn before the patch, 4 runtime contexts, scope manifests | visible tests the agent can read or detect | a probabilistic opinion | whatever the simulation models |
+| Live judge verifiability | run any patch live, verify the receipt in the browser | re-run and trust the same process | re-ask | re-run the simulation |
+| Offline artifact | Ed25519 DSSE in-toto receipt, `warden verify --require exact` | a log line | a transcript | usually none |
+
+**Deploy it yourself for free, no credit card:** console on Vercel Hobby, API and kernel on Render Free (Docker),
+Postgres on Neon Free, sandboxes on E2B Hobby. Measured on the production image under Render Free's limits
+(512 MB, 0.1 CPU): 76 MiB idle, 88.5 MiB peak with two live runs. Step by step: [`docs/DEPLOY_FREE.md`](docs/DEPLOY_FREE.md)
+(`render.yaml`, `Dockerfile`, `deploy/api_start.py`).
+
 ## Quick start
 Prerequisites: Python 3.12 with [uv](https://docs.astral.sh/uv/), Node 20+, Docker Desktop.
 
@@ -248,7 +279,8 @@ both gitignored.
 | `bench/` | tasks, ablation scripts and committed results |
 | `sandbox_runtime/`, `witness_runtime/` | code that runs inside the sandboxes |
 | `docker/`, `scripts/` | pinned sandbox images and their build scripts, probes, the Attack-Lab smoke run |
-| `docs/` | [architecture](docs/ARCHITECTURE.md), [threat matrix](docs/THREAT_MATRIX.md), [API](docs/API.md), [UI design system](docs/UI_DESIGN_SYSTEM.md) |
+| `Dockerfile`, `render.yaml`, `deploy/` | the free, zero-card production deployment ([guide](docs/DEPLOY_FREE.md)) |
+| `docs/` | [architecture](docs/ARCHITECTURE.md), [threat matrix](docs/THREAT_MATRIX.md), [API](docs/API.md), [UI design system](docs/UI_DESIGN_SYSTEM.md), [free deployment](docs/DEPLOY_FREE.md), [project story](docs/DEVPOST_STORY.md), [gallery](docs/gallery/CAPTIONS.md) |
 | `PROGRESS.md` | the engineering log: every milestone, decision and measured number |
 
 Code comments cite the private design blueprint as "blueprint §N". `docs/ARCHITECTURE.md` is its public summary.

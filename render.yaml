@@ -1,0 +1,33 @@
+# Render Blueprint for WARDEN's API on the Free plan (no credit card): render.com/docs/blueprint-spec.
+# The console runs on Vercel Hobby, Postgres on Neon Free, every sandbox phase in an E2B Firecracker microVM.
+# Full walkthrough: docs/DEPLOY_FREE.md. `sync: false` values are prompted once in the dashboard, never stored in git.
+services:
+  - type: web
+    name: warden-api
+    runtime: docker
+    plan: free # 0.1 CPU / 512 MB, sleeps after 15 idle minutes, no disk (the image keeps no local state)
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    region: oregon
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL # Neon connection string of the project's owner role (direct or -pooler; both work)
+        sync: false
+      - key: E2B_API_KEY # Firecracker sandboxes
+        sync: false
+      - key: WARDEN_WEB_ORIGIN # the Vercel console URL, e.g. https://warden-console.vercel.app (CORS)
+        sync: false
+      - key: WARDEN_SIGNING_SECRET # Ed25519 seed + DB password derive from it: a stable trust root across restarts
+        generateValue: true
+      - key: WARDEN_SANDBOX
+        value: e2b
+      - key: WARDEN_AUTH # judges start runs without a token; per-client limits apply (api/security.py)
+        value: "off"
+      - key: WARDEN_WORKERS # concurrent runs; E2B Hobby allows 10 sandboxes at once, a run uses at most ~3
+        value: "2"
+      - key: WARDEN_MAX_ACTIVE_RUNS
+        value: "12"
+      - key: WARDEN_ANON_RUNS_PER_MIN
+        value: "6"
+      - key: WARDEN_ANON_RUNS_PER_HOUR
+        value: "40"

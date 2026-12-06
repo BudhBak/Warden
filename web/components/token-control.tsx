@@ -10,6 +10,14 @@ export function TokenControl() {
   const [name, setName] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [bad, setBad] = useState(false);
+  // An open server (WARDEN_AUTH=off, the hosted judge demo) needs no token: show that instead of a "set token" prompt.
+  const [open_, setOpenServer] = useState(false);
+  useEffect(() => {
+    api
+      .health()
+      .then((h) => setOpenServer(h.auth === "off"))
+      .catch(() => setOpenServer(false));
+  }, []);
 
   const refresh = useCallback(() => {
     const t = getToken();
@@ -70,6 +78,17 @@ export function TokenControl() {
   }, [open]);
 
   const tone = !has ? "bg-faint" : bad ? "bg-fail" : "bg-pass";
+  if (open_ && !has && !open)
+    return (
+      <span
+        data-testid="token-open-server"
+        title="This server accepts runs without a token. Submissions are rate-limited per client address."
+        className="inline-flex h-8 items-center gap-2 rounded-tag border border-line px-2.5 font-mono text-[11px] text-muted"
+      >
+        <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-pass" />
+        no token needed
+      </span>
+    );
   return (
     <>
       <button

@@ -292,6 +292,8 @@ export interface Health {
   db: boolean;
   docker: boolean;
   workers: number;
+  /** The kernel finished warming up (sandbox images or E2B templates resolved); runs are accepted. */
+  sandboxes_ready: boolean;
   isolation: "container" | "firecracker-vm";
   auth: "token" | "off";
   live_llm: boolean;

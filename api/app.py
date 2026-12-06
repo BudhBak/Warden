@@ -56,7 +56,7 @@ from api.models import (
     WorkbenchRogue,
 )
 from api.scripted_llm import pick_chaos_run_id
-from api.security import RateLimiter, authenticate
+from api.security import RateLimiter, authenticate, client_key
 from api.settings import Settings
 from api.workers import WorkerPool
 from bench.tasks import list_tasks, load_task
@@ -80,6 +80,8 @@ class AppCtx:
     trust_root_override: TrustRoot | None = None
     pool: WorkerPool | None = None
     limiter: RateLimiter = field(init=False)
+    anon_minute: RateLimiter = field(init=False)
+    anon_hour: RateLimiter = field(init=False)
     _trust_root: TrustRoot | None = field(default=None, init=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False)
     streams: int = field(default=0, init=False)
@@ -96,6 +98,9 @@ class AppCtx:
 
     def __post_init__(self) -> None:
         self.limiter = RateLimiter(self.settings.runs_per_min)
+        self.anon_minute = RateLimiter(self.settings.anon_runs_per_min, who="client address")
+        self.anon_hour = RateLimiter(self.settings.anon_runs_per_hour, window_s=3600.0, unit="hour",
+                                     who="client address")
 
     def trust_root(self) -> TrustRoot:
         """The key this server verifies against (``WARDEN_SIGNING_SEED`` or the dev key); loaded once."""
@@ -148,6 +153,10 @@ def submitter(request: Request, ctx: Ctx, conn: Db) -> auth.TokenInfo | None:
     are rate-limited; with ``off`` anonymous callers are allowed (a token, if sent, still attributes the run)."""
     header = request.headers.get("authorization")
     if ctx.settings.auth == "off" and not header:
+        key = client_key(request.client.host if request.client else None, request.headers.get("x-forwarded-for"),
+                         request.headers.get("cf-connecting-ip"), trust_proxy=ctx.settings.trust_proxy)
+        ctx.anon_minute.check(key)
+        ctx.anon_hour.check(key)
         return None
     info = authenticate(conn, header)
     ctx.limiter.check(info.name)
@@ -435,7 +444,7 @@ root = APIRouter()
 @root.get("/", include_in_schema=False)
 def api_root(request: Request, ctx: Ctx) -> Response:
     """A browser that lands on the API is sent to the console; a client asking for JSON gets a map instead."""
-    console = ctx.settings.web_origin
+    console = ctx.settings.origins()[0]
     if "text/html" in request.headers.get("accept", ""):
         return RedirectResponse(console, status_code=307)
     return JSONResponse({"service": "WARDEN API", "version": _version(), "console": console,
@@ -473,7 +482,7 @@ def create_app(settings: Settings | None = None, *, kernels: KernelSource | None
     app.state.ctx = ctx
     errors.install(app)
     app.add_middleware(errors.BodyLimitMiddleware, max_bytes=errors.MAX_BODY_BYTES)
-    app.add_middleware(CORSMiddleware, allow_origins=[resolved.web_origin], allow_methods=["GET", "POST", "OPTIONS"],
+    app.add_middleware(CORSMiddleware, allow_origins=list(resolved.origins()), allow_methods=["GET", "POST", "OPTIONS"],
                        allow_headers=["*"])
     app.include_router(router)
     app.include_router(root)

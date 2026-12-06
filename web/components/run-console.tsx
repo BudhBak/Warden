@@ -40,7 +40,7 @@ export function RunConsole({ runId }: { runId: string }) {
 
   if (detail.error && !detail.data) {
     if (detail.error instanceof ApiError && detail.error.notFound) {
-      return <Notice tone="warn" title={`Run ${runId} not found`}>It may have been created against a different API than {API_BASE}.</Notice>;
+      return <Notice tone="warn" title={`Run ${runId} not found`}>It may have been created against a different API than {API_BASE || "this origin"}.</Notice>;
     }
     return <ApiOffline error={detail.error} onRetry={detail.reload} />;
   }

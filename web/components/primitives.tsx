@@ -202,7 +202,7 @@ export function ApiOffline({ error, onRetry }: { error: ApiError | Error; onRetr
     <div role="alert" className="pane mx-auto flex max-w-xl items-start gap-3 p-5">
       <Glyph sev={offline ? "fail" : "warn"} className="mt-1" />
       <div className="min-w-0">
-        <h2 className="font-display text-[15px] font-semibold">{offline ? `API offline at ${API_BASE}` : "Request failed"}</h2>
+        <h2 className="font-display text-[15px] font-semibold">{offline ? `API offline at ${API_BASE || "this origin"}` : "Request failed"}</h2>
         <p className="mt-1 text-ui text-muted">{offline ? "Nothing answered. Start the stack with `warden up`, or set NEXT_PUBLIC_API_BASE." : error.message}</p>
         {onRetry ? (
           <button type="button" onClick={onRetry} className="btn mt-3">
