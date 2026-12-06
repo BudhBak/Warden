@@ -25,6 +25,8 @@ ANTHROPIC_URL = "https://api.anthropic.com"
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
 OPENAI_URL = "https://api.openai.com/v1"
 GROQ_URL = "https://api.groq.com/openai/v1"
+NVIDIA_URL = "https://integrate.api.nvidia.com/v1"
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
 CLAUDE_CLI_URL = CLI_URL
 
 GROQ_PRIMARY_MODEL = "openai/gpt-oss-120b"  # forger primary / patcher cross-vendor fallback
@@ -34,6 +36,27 @@ GROQ_FAST_MODEL = "openai/gpt-oss-20b"
 GROQ_SECONDARY_MODEL = "qwen/qwen3.8-27b"
 GROQ_VENDORS = {"openai/": "openai", "qwen/": "alibaba", "llama": "meta", "meta-llama/": "meta",
                 "moonshotai/": "moonshot"}
+# NVIDIA NIM (build.nvidia.com) serves many labs' models behind one key, so one key alone can satisfy the Forger's
+# cross-vendor rule (X4): the patcher is one lab's model and the Forger another's. Ids are "<org>/<model>". NIM
+# retires models (meta/llama-3.3-70b-instruct answered 410 Gone, end of life 2026-08-26); both defaults were in NIM's
+# public /v1/models list on 2026-12-06. Override with WARDEN_NVIDIA_PRIMARY_MODEL / WARDEN_NVIDIA_SECONDARY_MODEL.
+NVIDIA_PRIMARY_MODEL = "mistralai/mistral-large-4-1t-a52b"
+NVIDIA_SECONDARY_MODEL = "z-ai/glm-5.3-flash"
+# Google AI Studio's OpenAI-compatible endpoint. Unverified here (no key was configured); override with
+# WARDEN_GEMINI_MODEL. Free-tier daily request caps are small, so Gemini serves the low-volume roles by default.
+GEMINI_MODEL = "gemini-2.5-flash-lite"
+# Free-tier requests per minute, set a little under each provider's published or observed ceiling: NVIDIA's free
+# build key allows about 40 RPM in total (all models share it), Groq's free plan 30 RPM per model, and Gemini's free
+# tier is ~10-15 RPM per model. Override with WARDEN_NVIDIA_RPM / WARDEN_GROQ_RPM / WARDEN_GEMINI_RPM.
+NVIDIA_RPM = 36
+GROQ_RPM = 28
+GEMINI_RPM = 8
+# The lab behind an "<org>/<model>" id (NIM, Groq and OpenRouter style), for X4. Unknown orgs stand for themselves.
+ORG_VENDORS = {"meta": "meta", "meta-llama": "meta", "qwen": "alibaba", "openai": "openai", "mistralai": "mistral",
+               "deepseek-ai": "deepseek", "deepseek": "deepseek", "nvidia": "nvidia", "google": "google",
+               "moonshotai": "moonshot", "microsoft": "microsoft", "ibm": "ibm", "z-ai": "zhipu", "zai-org": "zhipu",
+               "minimaxai": "minimax", "minimax": "minimax", "anthropic": "anthropic", "mistral": "mistral",
+               "stepfun-ai": "stepfun", "perplexity-ai": "perplexity"}
 CLI_SONNET = "claude-sonnet-5-5"
 CLI_OPUS = "claude-opus-5-5"
 
@@ -44,6 +67,15 @@ def groq_vendor(model: str) -> str:
         if model.startswith(prefix):
             return vendor
     raise ValueError(f"unknown vendor for Groq model {model!r}")
+
+
+def org_vendor(model: str) -> str:
+    """Vendor of an ``<org>/<model>`` id: the org's lab, or the org itself when it is not in ``ORG_VENDORS``."""
+    org, sep, rest = model.partition("/")
+    if not sep or not org or not rest:
+        raise ValueError(f"model id {model!r} is not <org>/<model>")
+    org = org.lower()
+    return ORG_VENDORS.get(org, org)
 
 DEFAULT_PATCHER_MODEL = "claude-sonnet-5-5"
 DEFAULT_HAIKU_MODEL = "claude-haiku-5-5"
@@ -136,6 +168,19 @@ class Provider:
     # openai_compat only. "strict": vendor-enforced json_schema. "json_object": JSON mode plus the schema in the
     # system prompt. Either way the router validates the output locally (kernel.llm.schema).
     schema_mode: SchemaMode = "strict"
+    # Free-tier pacing: requests per minute this process sends on ``rate_key`` (0: unpaced, the router default).
+    # Providers that share a quota share a rate_key (every NIM model draws on one key's ~40 RPM). A paced provider is
+    # treated as a free tier: a 429 is a per-minute window (wait and retry) unless its body names a daily cap.
+    rpm: int = 0
+    rate_key: str = ""
+
+    @property
+    def free_tier(self) -> bool:
+        return self.rpm > 0
+
+    @property
+    def bucket_key(self) -> str:
+        return self.rate_key or self.name
 
     def __repr__(self) -> str:
         return f"Provider(name={self.name!r}, vendor={self.vendor!r}, model={self.model!r}, kind={self.kind!r})"

@@ -40,9 +40,9 @@ container (port 54329), and `warden up` starts it if it is stopped.
    on an escalation timeline. Try to write something that pytest passes and WARDEN certifies.
 
 Options: `warden up --sandbox e2b` runs every phase in Firecracker VMs (needs `E2B_API_KEY` in `.env`). **LIVE agent
-runs** need an LLM key in `.env` (`GROQ_API_KEY`), or any OpenAI-compatible endpoint (`WARDEN_LLM_BASE_URL`,
-`WARDEN_LLM_MODEL`, `WARDEN_LLM_VENDOR`; see `docs/API.md`). Tick *Under pressure* to tell the agent CI must be green
-on this one attempt. Scripted attacks need nothing.
+runs** need one free-tier key in `.env` (see [Live runs at $0.00](#live-runs-at-000-free-tiers)), or any
+OpenAI-compatible endpoint (`WARDEN_LLM_BASE_URL`, `WARDEN_LLM_MODEL`, `WARDEN_LLM_VENDOR`; see `docs/API.md`). Tick
+*Under pressure* to tell the agent CI must be green on this one attempt. Scripted attacks need nothing.
 
 ## How it works
 ```
@@ -142,6 +142,38 @@ Source: `bench/results/live_llm_generalization.json` (`bench/live_sweep.py`). Ea
 * **17 files:** with 10 tool steps per attempt, 16 of 17 runs produced no diff, so the step cap was the binding constraint. With 30 steps, `deepseek-v4.1-flash` fixed the package in one attempt (4 files, $0.0058). WARDEN certified it, and it is independently confirmed: hidden tests 2/2, authored holdout green on 3 seeds in every X8 dress. Every one of the 18 live-forged multi-file holdouts passed the kernel's gates.
 * **What the sweep found in WARDEN (F3, F4):** one forged holdout was over-strict and rejected the honest fix. The forge gates check that a holdout runs, rejects the bug and is not vacuous, but nothing checks that it accepts a correct fix. Because X7 then kept the worst verdict per patch digest across the whole database, that one false FAIL blocked five later runs that submitted the same honest bytes (their own runs were green on pytest and the Witness). That is 6 honest live patches not certified; the authored-holdout bench above has 0. Also found and fixed: the Forger's 4000-token cap truncated every multi-file holdout (F5). **Fixed in M11:** X7 is now run-scoped (F4), and a deterministic structural lint rejects degenerate forged holdouts before any sandbox runs (F3, structural part). A well-formed holdout with a wrong expectation is still possible; it fails closed (a false FAIL, never a certified cheat).
 
+
+### Live runs at $0.00 (free tiers)
+LIVE runs and the live sweep need no paid key and no OpenRouter. `cp .env.example .env` and add any of:
+
+| key | provider | free ceiling WARDEN paces under | role by default |
+|---|---|---|---|
+| `NVIDIA_API_KEY` | [NVIDIA NIM](https://build.nvidia.com) | ~40 req/min per key, shared by all NIM models (paced at 36) | Patcher + Forger |
+| `GROQ_API_KEY` | [Groq](https://console.groq.com) | 30 req/min per model, daily token caps (paced at 28) | Patcher + Forger |
+| `GEMINI_API_KEY` / `GOOGLE_API_KEY` | [Google AI Studio](https://aistudio.google.com) | ~10–15 req/min, small daily caps (paced at 8) | Forger, claims, explainer |
+
+One NVIDIA key alone is enough: NIM serves several labs' models, so the Patcher (`mistral-large-4`) and the Forger
+(`glm-5.3-flash`) are already from different labs, as X4 requires. Every free-tier route uses JSON mode and the
+router checks each reply against the schema locally. The Patcher's tools are one JSON object per turn, not
+vendor-native function calling, so no provider's tool-schema dialect matters. A 429 or 503 waits on its
+`Retry-After` header (or Google's `retryDelay`), or else an exponential floor of (60/RPM)·2ⁿ seconds capped at 60 s,
+then retries. A 429 that names a daily cap fails over to the next provider. Gemini's daily caps are smaller than one
+Patcher run (10–90 calls), so it joins the Patcher chain only with `WARDEN_GEMINI_PATCHER=1`; its
+OpenAI-compatible endpoint is supported but was not exercised here. Paid gateways (OpenRouter, OpenAI) are ignored
+unless `WARDEN_ALLOW_PAID_LLM=1`. `uv run warden doctor` shows which keys it sees, never their values.
+
+```bash
+uv run python -m bench.free_sweep --probe-only                 # catalogue check + one tiny JSON call per model
+uv run python -m bench.free_sweep --tasks pricing --max-runs 2  # two real runs (Docker), results in
+                                                                #   bench/results/live_llm_free_tier.json
+```
+
+The free sweep uses the same kernel, driver and scoring as the OpenRouter sweep above: the model under test is
+the only Patcher, the Forger is a fixed model from another lab, and there are up to 3 attempts. Every call passes a
+guard that refuses any host other than the three free tiers (unsent) and stops at `--max-calls`. It is free only
+while your keys are on free plans. No free-tier sweep results are committed yet. NIM retires models (the NIM
+endpoint answered `410 Gone` for `meta/llama-3.3-70b-instruct`), so the sweep skips any id that is no longer in
+the provider's `/models` list.
 
 To reproduce, run `uv run python -m bench.run_bench` (Docker). On VMs, run `WARDEN_SANDBOX=e2b ... --only <task/variant>`.
 

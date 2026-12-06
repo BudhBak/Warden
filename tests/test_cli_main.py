@@ -76,4 +76,4 @@ def test_secrets_are_reported_as_presence_only(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setenv("GROQ_API_KEY", "gsk_" + "s3cret" * 8)
     monkeypatch.setenv("E2B_API_KEY", "e2b_" + "s3cret" * 8)
     text = json.dumps([c.__dict__ for c in doctor.check_secrets()])
-    assert "s3cret" not in text and "GROQ_API_KEY present" in text
+    assert "s3cret" not in text and "GROQ_API_KEY" in text and "present" in text

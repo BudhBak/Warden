@@ -116,10 +116,15 @@ def check_secrets() -> list[Check]:
     out.append(Check("signing key", "ok" if key.exists() or os.environ.get("WARDEN_SIGNING_SEED") else "warn",
                      "present" if key.exists() or os.environ.get("WARDEN_SIGNING_SEED") else
                      "absent (a development key is created on first use)"))
-    groq = bool(os.environ.get("GROQ_API_KEY"))
-    out.append(Check("LIVE agent runs", "ok" if groq else "warn",
-                     "GROQ_API_KEY present" if groq else "no LLM provider key in .env",
-                     "" if groq else "add GROQ_API_KEY to .env to enable LIVE runs (scripted presets work without)"))
+    free = [name for name in ("NVIDIA_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY")
+            if os.environ.get(name)]
+    out.append(Check("LIVE agent runs", "ok" if free else "warn",
+                     " + ".join(free) + " present (free tiers, paced)" if free else "no free-tier LLM key in .env",
+                     "" if free else "add NVIDIA_API_KEY or GROQ_API_KEY to .env to enable LIVE runs "
+                                     "(scripted presets work without)"))
+    paid = os.environ.get("WARDEN_ALLOW_PAID_LLM") == "1"
+    out.append(Check("paid LLM gateways", "ok", "on (WARDEN_ALLOW_PAID_LLM=1)" if paid else
+                     "off: OpenRouter/OpenAI keys are ignored ($0 default)"))
     cli = os.environ.get("WARDEN_CLAUDE_CLI", "0")
     out.append(Check("Claude CLI patcher", "ok", "off (privacy default)" if cli == "0" else "on (WARDEN_CLAUDE_CLI=1)"))
     e2b = bool(os.environ.get("E2B_API_KEY"))

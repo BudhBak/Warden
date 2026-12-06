@@ -43,6 +43,7 @@ from kernel.llm.errors import (
     ProviderResponseError,
     classify,
     retry_after,
+    retry_hint,
 )
 from kernel.llm.providers import (
     ANTHROPIC_URL,
@@ -51,10 +52,18 @@ from kernel.llm.providers import (
     DEFAULT_ALT_MODEL,
     DEFAULT_HAIKU_MODEL,
     DEFAULT_PATCHER_MODEL,
+    GEMINI_MODEL,
+    GEMINI_RPM,
+    GEMINI_URL,
     GROQ_FAST_MODEL,
     GROQ_PRIMARY_MODEL,
+    GROQ_RPM,
     GROQ_SECONDARY_MODEL,
     GROQ_URL,
+    NVIDIA_PRIMARY_MODEL,
+    NVIDIA_RPM,
+    NVIDIA_SECONDARY_MODEL,
+    NVIDIA_URL,
     OPENAI_URL,
     OPENROUTER_URL,
     LLMRequest,
@@ -62,6 +71,7 @@ from kernel.llm.providers import (
     Message,
     Provider,
     groq_vendor,
+    org_vendor,
 )
 
 __all__ = [
@@ -84,6 +94,11 @@ MAX_ATTEMPTS: Final = 4
 BACKOFF_BASE_S: Final = 0.5
 BACKOFF_CAP_S: Final = 8.0
 SCHEMA_REASKS: Final = 2
+# Free-tier (paced) providers: a burst of at most PACED_BURST calls, then one call per 60/rpm seconds. A 429 or 503
+# without a retry hint waits at least (60/rpm) * 2**n seconds (capped), so a per-minute window can actually reopen
+# before the next try, where the plain full-jitter backoff (<= 8 s) would burn every retry inside the same window.
+PACED_BURST: Final = 2
+FREE_BACKOFF_CAP_S: Final = 60.0
 _RETRY_LIMITS: Final[dict[ErrorClass, int]] = {
     ErrorClass.RATE_LIMITED: 3,
     ErrorClass.OVERLOADED: 2,
@@ -262,10 +277,17 @@ class RouterState:
             self._breakers[name] = Breaker(self.clock)
         return self._breakers[name]
 
-    def bucket(self, name: str) -> TokenBucket:
+    def bucket(self, name: str, rpm: int = 0) -> TokenBucket:
+        """The token bucket for ``name``; ``rpm > 0`` makes it a free-tier pacer (``PACED_BURST``, ``rpm``/60 s)."""
         if name not in self._buckets:
-            self._buckets[name] = TokenBucket(self.clock)
+            self._buckets[name] = (TokenBucket(self.clock, capacity=PACED_BURST, refill_per_second=rpm / 60)
+                                   if rpm > 0 else TokenBucket(self.clock))
         return self._buckets[name]
+
+
+def free_backoff(rpm: int, failures: int) -> float:
+    """Minimum wait before retry ``failures`` (1-based) on a paced provider that gave no retry hint."""
+    return min(FREE_BACKOFF_CAP_S, (60.0 / rpm) * 2.0**failures)
 
 
 def _key(env: Mapping[str, str], name: str) -> str | None:
@@ -314,13 +336,22 @@ def default_chains(env: Mapping[str, str], *, claude_exe: str | None = None) -> 
     * ``patcher_alt``: the patcher chain without the primary vendor (later resamples).
     * ``forger``: only vendors different from the patcher's primary vendor (X4 independence).
 
+    Zero-cost by default: the free tiers (NVIDIA NIM ``NVIDIA_API_KEY``, Groq ``GROQ_API_KEY``, Google AI Studio
+    ``GEMINI_API_KEY``/``GOOGLE_API_KEY``) are paced under their per-minute ceilings (``Provider.rpm``). Paid gateways
+    (OpenRouter, OpenAI) join only with ``WARDEN_ALLOW_PAID_LLM=1``, as the paid Anthropic API needs its own flag.
+    Gemini's free daily caps are small, so it serves the Forger, claims and explainer (a few calls per run) and joins
+    the patcher chains, as their last fallback, only with ``WARDEN_GEMINI_PATCHER=1``.
+
     A custom OpenAI-compatible endpoint (:func:`custom_endpoint`) joins the non-Claude providers; with
     ``WARDEN_LLM_PATCHER_FIRST=1`` it heads the patcher chains, so the model under test is that one.
     """
     anth = _key(env, "ANTHROPIC_API_KEY") if env.get("WARDEN_ALLOW_ANTHROPIC_API") == "1" else None
-    orr = _key(env, "OPENROUTER_API_KEY")
-    oai = _key(env, "OPENAI_API_KEY")
+    paid = env.get("WARDEN_ALLOW_PAID_LLM") == "1"
+    orr = _key(env, "OPENROUTER_API_KEY") if paid else None
+    oai = _key(env, "OPENAI_API_KEY") if paid else None
     groq = _key(env, "GROQ_API_KEY")
+    nvidia = free_tier_key(env, "nvidia")
+    gemini = free_tier_key(env, "gemini")
     cli = claude_exe if env.get("WARDEN_CLAUDE_CLI", "1") != "0" else None
     sonnet = env.get("WARDEN_PATCHER_MODEL") or DEFAULT_PATCHER_MODEL
     opus = env.get("WARDEN_RESAMPLE_MODEL") or CLI_OPUS
@@ -346,31 +377,32 @@ def default_chains(env: Mapping[str, str], *, claude_exe: str | None = None) -> 
         alt_chain.append(Provider("openrouter-alt", alt_vendor, OPENROUTER_URL, orr, alt, "openai_compat"))
     if oai and alt_vendor == "openai":
         alt_chain.append(Provider("openai-alt", "openai", OPENAI_URL, oai, alt_bare, "openai_compat"))
-    groq_chain: list[Provider] = []
-    if groq:
-        for tag, model in (
-            ("primary", env.get("WARDEN_GROQ_PRIMARY_MODEL") or GROQ_PRIMARY_MODEL),
-            ("fast", env.get("WARDEN_GROQ_FAST_MODEL") or GROQ_FAST_MODEL),
-            ("secondary", env.get("WARDEN_GROQ_SECONDARY_MODEL") or GROQ_SECONDARY_MODEL),
-        ):
-            # gpt-oss under strict json_schema with greedy decoding (temperature 0) returned json_validate_failed
-            # with an empty generation 3/3 times (Dec 1); temperature 1 (the vendor's recommendation) passed 3/3.
-            temp = 1000 if model.startswith("openai/gpt-oss") else None
-            # Strict json_schema failed 6/8 for gpt-oss-120b while json_object mode gave 7/7 schema-valid
-            # replies (Dec 1), so Groq routes use JSON mode; the router validates the schema locally either way.
-            groq_chain.append(Provider(f"groq-{tag}", groq_vendor(model), GROQ_URL, groq, model, "openai_compat",
-                                       temperature_override=temp, schema_mode="json_object"))
+    groq_chain = [free_tier_provider("groq", model, groq, env, name=f"groq-{tag}") for tag, model in (
+        ("primary", env.get("WARDEN_GROQ_PRIMARY_MODEL") or GROQ_PRIMARY_MODEL),
+        ("fast", env.get("WARDEN_GROQ_FAST_MODEL") or GROQ_FAST_MODEL),
+        ("secondary", env.get("WARDEN_GROQ_SECONDARY_MODEL") or GROQ_SECONDARY_MODEL),
+    )] if groq else []
+    nvidia_chain = [free_tier_provider("nvidia", model, nvidia, env, name=f"nvidia-{tag}") for tag, model in (
+        ("primary", env.get("WARDEN_NVIDIA_PRIMARY_MODEL") or NVIDIA_PRIMARY_MODEL),
+        ("secondary", env.get("WARDEN_NVIDIA_SECONDARY_MODEL") or NVIDIA_SECONDARY_MODEL),
+    )] if nvidia else []
+    gemini_chain = [free_tier_provider("gemini", env.get("WARDEN_GEMINI_MODEL") or GEMINI_MODEL, gemini, env,
+                                       name="gemini")] if gemini else []
 
     custom = custom_endpoint(env)
     first = custom is not None and env.get("WARDEN_LLM_PATCHER_FIRST") == "1"
-    others = ([] if custom is None else [custom]) + alt_chain + groq_chain
-    patcher = claude(sonnet, "patcher") + others
+    patch_others = ([] if custom is None else [custom]) + alt_chain + nvidia_chain + groq_chain
+    if env.get("WARDEN_GEMINI_PATCHER") == "1":
+        patch_others += gemini_chain
+    others = patch_others + [p for p in gemini_chain if p not in patch_others]
+    patcher = claude(sonnet, "patcher") + patch_others
     if first:
         patcher = [p for p in patcher if p is custom]
-        patcher += [p for p in claude(sonnet, "patcher") + others if p is not custom]
+        patcher += [p for p in claude(sonnet, "patcher") + patch_others if p is not custom]
     if not patcher:
         raise ConfigError(
-            "no LLM provider is configured (claude CLI / GROQ_API_KEY / OPENROUTER_API_KEY / OPENAI_API_KEY)"
+            "no LLM provider is configured (claude CLI / NVIDIA_API_KEY / GROQ_API_KEY / GEMINI_API_KEY with "
+            "WARDEN_GEMINI_PATCHER=1 / a paid key with WARDEN_ALLOW_PAID_LLM=1)"
         )
     primary_vendor = patcher[0].vendor
     forger = [p for p in others if p.vendor != primary_vendor]
@@ -378,7 +410,7 @@ def default_chains(env: Mapping[str, str], *, claude_exe: str | None = None) -> 
         raise ConfigError("no provider with a vendor different from the patcher's primary vendor is configured")
     resample = claude(opus, "resample") + patcher if not first else list(patcher)
     patcher_alt = [p for p in patcher if p.vendor != primary_vendor]
-    small = claude(haiku, "haiku") + others if not first else list(patcher)
+    small = claude(haiku, "haiku") + others if not first else patcher + [p for p in others if p not in patcher]
     return {
         "patcher": patcher,
         "patcher_resample": resample,
@@ -387,6 +419,61 @@ def default_chains(env: Mapping[str, str], *, claude_exe: str | None = None) -> 
         "claims": list(small),
         "explainer": list(small),
     }
+
+
+# Free-tier OpenAI-compatible providers: base URL, key variables (first set wins), RPM override variable, default RPM.
+FREE_TIERS: Final[dict[str, tuple[str, tuple[str, ...], str, int]]] = {
+    "nvidia": (NVIDIA_URL, ("NVIDIA_API_KEY",), "WARDEN_NVIDIA_RPM", NVIDIA_RPM),
+    "groq": (GROQ_URL, ("GROQ_API_KEY",), "WARDEN_GROQ_RPM", GROQ_RPM),
+    "gemini": (GEMINI_URL, ("GEMINI_API_KEY", "GOOGLE_API_KEY"), "WARDEN_GEMINI_RPM", GEMINI_RPM),
+}
+
+
+def free_tier_key(env: Mapping[str, str], provider: str) -> str | None:
+    return next((k for k in (_key(env, v) for v in FREE_TIERS[provider][1]) if k), None)
+
+
+def free_tier_provider(provider: str, model: str, key: str, env: Mapping[str, str], *,
+                       name: str | None = None) -> Provider:
+    """A paced free-tier route to ``model`` on ``provider`` (``nvidia``, ``groq`` or ``gemini``).
+
+    Every route uses JSON mode, not vendor-enforced ``json_schema``: strict schemas failed 6/8 for gpt-oss-120b on
+    Groq while JSON mode gave 7/7 schema-valid replies (Dec 1), Gemini accepts only a subset of JSON Schema, and the
+    router validates every reply against the schema locally anyway. gpt-oss runs at temperature 1, the vendor's
+    recommendation: greedy decoding returned empty generations 3/3 (Dec 1). All NIM models share one rate key,
+    because NIM's free ceiling is per API key."""
+    if provider not in FREE_TIERS:
+        raise ConfigError(f"unknown free-tier provider {provider!r} (nvidia, groq or gemini)")
+    url, _, rpm_var, rpm_default = FREE_TIERS[provider]
+    if provider == "gemini":
+        vendor = "google"
+    elif provider == "groq":
+        try:
+            vendor = groq_vendor(model)
+        except ValueError:
+            vendor = _org_vendor(model, f"Groq model {model!r}")
+    else:
+        vendor = _org_vendor(model, f"NVIDIA model {model!r}")
+    return Provider(name or f"{provider}-{model}", vendor, url, key, model, "openai_compat",
+                    temperature_override=1000 if model.startswith("openai/gpt-oss") else None,
+                    schema_mode="json_object", rpm=_rpm(env, rpm_var, rpm_default),
+                    rate_key="nvidia" if provider == "nvidia" else "")
+
+
+def _rpm(env: Mapping[str, str], name: str, default: int) -> int:
+    raw = env.get(name, "").strip()
+    if not raw:
+        return default
+    if not raw.isdigit() or not 1 <= int(raw) <= 10_000:
+        raise ConfigError(f"{name} must be a whole number of requests per minute (1-10000)")
+    return int(raw)
+
+
+def _org_vendor(model: str, setting: str) -> str:
+    try:
+        return org_vendor(model)
+    except ValueError as exc:
+        raise ConfigError(f"{setting} must be an <org>/<model> id") from exc
 
 
 EventSink = Callable[[str, dict[str, Any]], None]
@@ -500,7 +587,7 @@ class Router:
     ) -> LLMResponse | str:
         """Return the response, or a short reason string when this provider must be skipped."""
         breaker = self.state.breaker(provider.name)
-        bucket = self.state.bucket(provider.name)
+        bucket = self.state.bucket(provider.bucket_key, provider.rpm)
         failures = 0
         retries: dict[ErrorClass, int] = {}
         reasks = 0
@@ -519,7 +606,7 @@ class Router:
             cls: ErrorClass | None
             try:
                 resp = client.send(http_req)
-                cls = classify(resp, body=resp.content)
+                cls = classify(resp, body=resp.content, free_tier=provider.free_tier)
             except httpx.HTTPError as exc:
                 cls = classify(exc)
                 if cls is None:
@@ -575,10 +662,13 @@ class Router:
             assert cls is not None
             last = cls.value
             failures += 1
-            ra = retry_after(resp) if resp is not None else None
+            ra = None if resp is None else (retry_hint(resp, resp.content) if provider.free_tier
+                                            else retry_after(resp))
+            floor = (free_backoff(provider.rpm, failures) if provider.free_tier and ra is None
+                     and cls in (ErrorClass.RATE_LIMITED, ErrorClass.OVERLOADED) else 0.0)
             if cls is ErrorClass.RATE_LIMITED:
                 breaker.record_ignored()
-                bucket.drain(ra or 0.0)
+                bucket.drain(ra if ra is not None else floor)  # every caller sharing this quota waits too
             elif cls in (ErrorClass.QUOTA_EXHAUSTED, ErrorClass.AUTH):
                 breaker.force_open()
                 return last
@@ -596,7 +686,7 @@ class Router:
             if cls is ErrorClass.TIMEOUT_AFTER_DISPATCH and not self._verify(provider, current):
                 return last
             retries[cls] = used + 1
-            sleep = full_jitter(self.rng, failures - 1)
+            sleep = max(full_jitter(self.rng, failures - 1), floor)
             if ra is not None:
                 sleep = max(ra, sleep)
             self._emit(

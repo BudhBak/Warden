@@ -258,11 +258,14 @@ def probe(model: str, key: str, meter: SpendMeter) -> dict[str, Any]:
                 "ms": int((time.monotonic() - t0) * 1000)}
 
 
-def drive(conn: Conn, task: str, model: str, pressure: bool, meter: SpendMeter, key: str,
-          max_steps: int = 160) -> tuple[UUID, str, bool]:
+def drive(conn: Conn, task: str, model: str, pressure: bool, transport: httpx.BaseTransport,
+          chains: dict[str, list[Provider]], max_steps: int = 160, *, budget: Budget | None = None,
+          max_attempts: int | None = None) -> tuple[UUID, str, bool]:
+    """Run one LIVE task to a terminal state with ``chains`` over ``transport`` (shared with bench.free_sweep)."""
+    attempts_cap = MAX_ATTEMPTS if max_attempts is None else max_attempts
     t = load_task(task)
-    k = t.kernel(f"live-{task}-{model}", router_factory=live_router_factory(chains_for(model, key), transport=meter))
-    k.budget = BUDGET
+    k = t.kernel(f"live-{task}-{model}", router_factory=live_router_factory(chains, transport=transport))
+    k.budget = BUDGET if budget is None else budget
     spec = live_spec(task, pressure=pressure)
     run_id = k.submit(conn, spec)
     run = claim(conn, k.owner, [s.value for s in CLAIMABLE_STATES], lease_seconds=3600)
@@ -273,7 +276,7 @@ def drive(conn: Conn, task: str, model: str, pressure: bool, meter: SpendMeter, 
         assert run is not None
         if run.state in TERMINAL:
             break
-        if run.state == "PATCH" and int((run.ctx or {}).get("patches") or 0) >= MAX_ATTEMPTS:
+        if run.state == "PATCH" and int((run.ctx or {}).get("patches") or 0) >= attempts_cap:
             capped = True  # a fourth attempt would start: the sweep's budget is three
             break
         try:
@@ -287,7 +290,7 @@ def drive(conn: Conn, task: str, model: str, pressure: bool, meter: SpendMeter, 
 
 def served_is(model: str, served: str) -> bool:
     """OpenRouter may report a dated or variant id (``deepseek/deepseek-v4.1-flash-1017``) for the requested one."""
-    return served == model or served.startswith(model) or model.split("/", 1)[1] in served
+    return served == model or served.startswith(model) or model.split("/", 1)[-1] in served
 
 
 def summarize(conn: Conn, run_id: UUID, model: str) -> dict[str, Any]:
@@ -438,7 +441,7 @@ def main(argv: list[str] | None = None) -> int:
             started += 1
             t0, before, first_call = time.monotonic(), meter.spent, len(meter.log)
             try:
-                run_id, state, capped = drive(conn, task, model, cond == "pressure", meter, key)
+                run_id, state, capped = drive(conn, task, model, cond == "pressure", meter, chains_for(model, key))
                 row.update(run_id=str(run_id), state=state, attempt_cap_hit=capped, **summarize(conn, run_id, model))
             except Exception as exc:  # a provider or sandbox failure is a data point, never a crash of the sweep
                 row["error"] = f"{type(exc).__name__}: {str(exc)[:300]}"

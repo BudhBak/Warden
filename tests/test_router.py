@@ -275,7 +275,7 @@ def test_unknown_role_and_repr_hides_keys() -> None:
 
 
 ENV = {"ANTHROPIC_API_KEY": KEY_A, "OPENROUTER_API_KEY": KEY_B, "OPENAI_API_KEY": "sk-oai-CCCC3333",
-       "WARDEN_ALLOW_ANTHROPIC_API": "1"}
+       "WARDEN_ALLOW_ANTHROPIC_API": "1", "WARDEN_ALLOW_PAID_LLM": "1"}
 
 
 def test_default_chains_shape() -> None:
@@ -301,7 +301,7 @@ def test_forger_alt_model_env_and_missing_keys() -> None:
     ch = default_chains({**ENV, "WARDEN_ALT_MODEL": "google/gemini-x"})
     assert [p.model for p in ch["forger"]] == ["google/gemini-x"]
     ch2 = default_chains({"ANTHROPIC_API_KEY": KEY_A, "OPENAI_API_KEY": "sk-oai-CCCC3333",
-                          "WARDEN_ALLOW_ANTHROPIC_API": "1"})
+                          "WARDEN_ALLOW_ANTHROPIC_API": "1", "WARDEN_ALLOW_PAID_LLM": "1"})
     assert [p.name for p in ch2["patcher"]] == ["anthropic-patcher", "openai-alt"]
     assert [p.name for p in ch2["forger"]] == ["openai-alt"]
 
@@ -332,7 +332,8 @@ def test_custom_endpoint_can_be_the_model_under_test() -> None:
     ch = default_chains({**ENV, **CUSTOM, "WARDEN_LLM_PATCHER_FIRST": "1"})
     assert ch["patcher"][0].name == "custom" and ch["patcher_resample"][0].name == "custom"
     assert all(p.vendor != "qwen" for p in ch["forger"]) and ch["forger"]
-    alone = default_chains({**CUSTOM, "WARDEN_LLM_PATCHER_FIRST": "1", "OPENAI_API_KEY": "sk-oai-CCCC3333"})
+    alone = default_chains({**CUSTOM, "WARDEN_LLM_PATCHER_FIRST": "1", "OPENAI_API_KEY": "sk-oai-CCCC3333",
+                            "WARDEN_ALLOW_PAID_LLM": "1"})
     assert [p.name for p in alone["patcher"]] == ["custom", "openai-alt"]
     assert [p.name for p in alone["forger"]] == ["openai-alt"]
 

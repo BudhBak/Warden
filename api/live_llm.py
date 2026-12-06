@@ -3,7 +3,8 @@
 ``RouterFactory`` is what ``kernel.driver`` calls once per run per process: a fresh router carries the run's chaos
 seed and restored chaos counter, and appends its ``llm.retry`` / ``chaos.injected`` events to the hash-chained log
 through ``sink``. Provider chains come from the environment (``kernel.llm.router.default_chains``), which honours
-``WARDEN_CLAUDE_CLI=0`` (Groq only, no Claude CLI email exposure) and drops providers without a credential.
+``WARDEN_CLAUDE_CLI=0`` (free tiers only, no Claude CLI email exposure) and drops providers without a
+credential.
 """
 
 from __future__ import annotations

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from enum import StrEnum
 
 import httpx
@@ -70,6 +73,40 @@ def retry_after(response: httpx.Response) -> float | None:
         return None
 
 
+# Free tiers say "wait" in more ways than a delta-seconds header: an HTTP-date header, or Google's
+# ``"retryDelay": "23s"`` inside the error body (google.rpc.RetryInfo, which the OpenAI-compatible endpoint relays).
+_RETRY_DELAY = re.compile(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"')
+# A free-tier 429 whose body names one of these is a daily (or billing) cap: waiting minutes will not help, so it is
+# QUOTA_EXHAUSTED and the router fails over. Everything else on a free tier is a per-minute window.
+_DAILY_MARKERS = ("per day", "perday", "per_day", "daily", "(tpd)", "(rpd)", "insufficient_quota", "billing",
+                  "credit", "spend limit", "spending limit")
+
+
+def retry_hint(response: httpx.Response, body: bytes | None = None) -> float | None:
+    """Seconds to wait from ``retry-after`` (delta-seconds or HTTP-date) or a body ``retryDelay``, else None."""
+    ra = retry_after(response)
+    if ra is not None:
+        return ra
+    raw = response.headers.get("retry-after")
+    if raw:
+        try:
+            when: datetime = parsedate_to_datetime(raw)
+            sent = response.headers.get("date")
+            now: datetime = parsedate_to_datetime(sent) if sent else datetime.now(UTC)
+            wait: float = (when - now).total_seconds()
+            return max(0.0, wait)
+        except (TypeError, ValueError, IndexError):
+            pass
+    data = body if body is not None else response.content
+    m = _RETRY_DELAY.search(data[:65536].decode("utf-8", "replace"))
+    return float(m.group(1)) if m else None
+
+
+def _is_daily_cap(body: bytes) -> bool:
+    text = body.decode("utf-8", "replace").lower()
+    return any(m in text for m in _DAILY_MARKERS)
+
+
 def _is_spend_cap(body: bytes) -> bool:
     text = body.decode("utf-8", "replace").lower()
     return any(m in text for m in _SPEND_MARKERS)
@@ -118,12 +155,19 @@ def _json_error_code(body: bytes) -> str | None:
 _SCHEMA_CODES = frozenset({"json_validate_failed"})
 
 
-def _from_status(status: int, headers: httpx.Headers, body: bytes, ra: float | None) -> ErrorClass:
+def _from_status(status: int, headers: httpx.Headers, body: bytes, ra: float | None,
+                 free_tier: bool = False) -> ErrorClass:
     if status in (401, 403):
         return ErrorClass.AUTH
     if status == 400 and _json_error_code(body) in _SCHEMA_CODES:
         return ErrorClass.SCHEMA_INVALID
     terminal = headers.get("x-should-retry", "").strip().lower() == "false"
+    if status == 429 and free_tier:
+        # Free tiers often send 429 with no Retry-After, and Google words a per-minute window as "quota", so neither
+        # means "out of money" here. Only a named daily cap or a wait longer than MAX_RETRY_AFTER_S does.
+        if terminal or _is_daily_cap(body) or (ra is not None and ra > MAX_RETRY_AFTER_S):
+            return ErrorClass.QUOTA_EXHAUSTED
+        return ErrorClass.RATE_LIMITED
     if status in (402, 429):
         if status == 402 or terminal or ra is None or _is_spend_cap(body) or ra > MAX_RETRY_AFTER_S:
             return ErrorClass.QUOTA_EXHAUSTED
@@ -137,8 +181,12 @@ def _from_status(status: int, headers: httpx.Headers, body: bytes, ra: float | N
     return ErrorClass.BAD_REQUEST
 
 
-def classify(response_or_exc: httpx.Response | BaseException, *, body: bytes | None = None) -> ErrorClass | None:
-    """Map a response or transport exception to an ``ErrorClass``; None means success."""
+def classify(response_or_exc: httpx.Response | BaseException, *, body: bytes | None = None,
+             free_tier: bool = False) -> ErrorClass | None:
+    """Map a response or transport exception to an ``ErrorClass``; None means success.
+
+    ``free_tier`` (a paced provider, ``Provider.free_tier``) reads a 429 as a per-minute window unless its body names
+    a daily cap, and takes the wait from any retry hint (:func:`retry_hint`), not only a delta-seconds header."""
     if isinstance(response_or_exc, BaseException):
         exc = response_or_exc
         if isinstance(exc, httpx.ReadTimeout):
@@ -158,6 +206,10 @@ def classify(response_or_exc: httpx.Response | BaseException, *, body: bytes | N
             return ErrorClass.STREAM_ABORTED
         inner = _json_error_status(data)
         if inner is not None:
-            return _from_status(inner, resp.headers, data, retry_after(resp))
+            return _from_status(inner, resp.headers, data, _hint(resp, data, free_tier), free_tier)
         return None
-    return _from_status(status, resp.headers, data, retry_after(resp))
+    return _from_status(status, resp.headers, data, _hint(resp, data, free_tier), free_tier)
+
+
+def _hint(resp: httpx.Response, data: bytes, free_tier: bool) -> float | None:
+    return retry_hint(resp, data) if free_tier else retry_after(resp)
