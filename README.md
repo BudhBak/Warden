@@ -10,7 +10,7 @@ sniff `PYTEST_CURRENT_TEST`, walk the stack, or slip in a `conftest.py`. WARDEN 
 (the **DETECT** tier). Its proof (the **EXACT** tier) comes from the **Witness**: a separate sandbox that never holds
 agent bytes, checks properties on inputs fixed *before the patch existed*, and accepts plain JSON values only.
 
-**Live demo:** [LIVE_DEMO_URL] · **Video:** [YOUTUBE_DEMO_URL] · **Code:** [GITHUB_REPO_URL] ·
+**Live demo:** <https://warden-eta-three.vercel.app> · **Video:** [YOUTUBE_DEMO_URL] · **Code:** <https://github.com/BudhBak/Warden> ·
 **Project story:** [`docs/DEVPOST_STORY.md`](docs/DEVPOST_STORY.md)
 
 ## Try it live in 60 seconds (no account, no API key)

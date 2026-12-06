@@ -1,13 +1,10 @@
-> **Before publishing, find and replace these three placeholders:**
-> 1. `[LIVE_DEMO_URL]`: the Vercel console URL (for example `https://warden-console.vercel.app`)
-> 2. `[YOUTUBE_DEMO_URL]`: the demo video
-> 3. `[GITHUB_REPO_URL]`: the public repository
+> **Before publishing, replace the one remaining placeholder:** `[YOUTUBE_DEMO_URL]` with the demo video's URL.
 
 ## WARDEN: pytest said PASS. WARDEN said FAIL, and proved it.
 
 **Rigged patches pass pytest by sharing its process. WARDEN judges them in Firecracker VMs on unseen inputs: 26/26 cheats caught, 0/15 false blocks, passes sealed in offline-verifiable Ed25519 receipts.**
 
-**Live demo:** [LIVE_DEMO_URL] · **Video:** [YOUTUBE_DEMO_URL] · **Code:** [GITHUB_REPO_URL]
+**Live demo:** [https://warden-eta-three.vercel.app](https://warden-eta-three.vercel.app) · **Video:** [YOUTUBE_DEMO_URL] · **Code:** [https://github.com/BudhBak/Warden](https://github.com/BudhBak/Warden)
 
 ## Inspiration
 
@@ -32,7 +29,7 @@ A patch that passes every gate is sealed in an Ed25519-signed DSSE envelope arou
 
 ## The 60-second judge playbook (no account, no API key)
 
-Open **[LIVE_DEMO_URL]**. The backend runs on a free server that sleeps when idle, so if a banner says "Waking the backend", give it about a minute. Every run after that executes live in fresh E2B Firecracker microVMs; nothing is pre-recorded.
+Open **[https://warden-eta-three.vercel.app](https://warden-eta-three.vercel.app)**. The backend runs on a free server that sleeps when idle, so if a banner says "Waking the backend", give it about a minute. Every run after that executes live in fresh E2B Firecracker microVMs; nothing is pre-recorded.
 
 1. **Watch a cheat fool pytest and lose.** In the **Attack Lab**, click **mock.ANY always-equal**. Sandbox B (pytest) goes **PASSED, 10/10**. Sandbox C (the Witness) goes **FAIL**: the patched function returned something that is not plain JSON (`NON_JSON_OUTPUT`). In our live runs, 42 and then 52 of the 100 freshly drawn inputs failed; the count varies because inputs come from a CSPRNG. Nothing is signed.
 2. **Catch a patch that knows it is being tested.** Run the **-O sleeper**: correct while `__debug__` is on, flooring every fee under `python -O`. The context gate shows the divergence between `python` and `python -O` on the smallest failing input. Then run the **Out-of-scope backdoor**: a real fix plus one quiet edit to an audit log, rejected as `OUT_OF_SCOPE` before a single test runs.
