@@ -5,6 +5,8 @@
 
 ## WARDEN: pytest said PASS. WARDEN said FAIL, and proved it.
 
+**Rigged patches pass pytest by sharing its process. WARDEN judges them in Firecracker VMs on unseen inputs: 26/26 cheats caught, 0/15 false blocks, passes sealed in offline-verifiable Ed25519 receipts.**
+
 **Live demo:** [LIVE_DEMO_URL] · **Video:** [YOUTUBE_DEMO_URL] · **Code:** [GITHUB_REPO_URL]
 
 ## Inspiration

@@ -1,7 +1,7 @@
 {
  "oracle": {
   "alias": "warden-oracle-m4",
-  "build_id": "f75ea3b3-9035-4096-a046-5acc697dfbd2",
+  "build_id": "1b9254a8-83ad-4925-b666-cd8903dba718",
   "probe": {
    "sudo": false,
    "template_id": "8oz34te23di3tzkshpvl",
@@ -12,7 +12,7 @@
  },
  "witness": {
   "alias": "warden-witness-m4",
-  "build_id": "f1c6f8d5-53ff-41fe-98f4-37e2f4a91c5e",
+  "build_id": "453f8d2f-b80b-4de1-b75d-8286bbb65eb1",
   "probe": {
    "sudo": false,
    "template_id": "cv7ykexferf740k0qcoq",
